@@ -1,6 +1,6 @@
 :root {
   color-scheme: dark;
-  font-family: "Inter Variable", system-ui, sans-serif;
+  font-family: var(--mono);
   font-size: 14px;
   font-variant-numeric: tabular-nums;
   color: #e7e8ea;
@@ -58,7 +58,7 @@ button > span[aria-hidden] { color: var(--muted); font: 500 13px var(--mono); }
 .frame { width: min(100% - 88px, 1320px); margin-inline: auto; }
 .masthead { border-bottom: 1px solid var(--line); background: #121315; }
 .topbar { height: 56px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.brand { display: flex; align-items: center; gap: 0; font-size: 17px; letter-spacing: -.055em; font-weight: 690; }
+.brand { font-family: "Inter Variable", system-ui, sans-serif; display: flex; align-items: center; gap: 0; font-size: 17px; letter-spacing: -.055em; font-weight: 690; }
 .brand > span:last-child { color: var(--green); }
 .brand-mark {
   display: inline-flex;
