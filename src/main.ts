@@ -2,8 +2,8 @@ import '@fontsource-variable/bricolage-grotesque/wght.css'
 import '@fontsource/ibm-plex-mono/latin-400.css'
 import '@fontsource/ibm-plex-mono/latin-500.css'
 import './style.css'
-import { formatJson, type DiffRow } from './diff.ts'
-import { prepareComparison, type CompareMessage, type Comparison } from './comparison.ts'
+import { formatJson, type Change, type DiffRow } from './diff.ts'
+import { prepareComparison, pageSize, copyText, type Page, type ListName, type WorkerResponse, type Comparison } from './comparison.ts'
 import CompareWorker from './compare-worker.ts?worker&inline'
 import { virtualList } from './virtual-list.ts'
 import { payloadEditor } from './editor.ts'
@@ -66,7 +66,13 @@ const expanded = new Set<number>()
 const raw = { ...sample }
 let mode: Mode = 'auto'
 const editors = { before: editor('before'), after: editor('after') }
-let comparison = prepareComparison(compareRequest())
+type DisplayComparison = Omit<Comparison, 'rows' | 'changes'> & {
+  rows: Pick<DiffRow[], 'length' | 'at'>
+  changes: Pick<Change[], 'length' | 'at'>
+}
+let comparison: DisplayComparison = prepareComparison(compareRequest())
+let resultWorker: Worker | undefined
+let copyReply: ((value: string) => void) | undefined
 let comparisonWorker: Worker | undefined
 const backgroundThreshold = 128 * 1024
 let selected: number | undefined
@@ -99,6 +105,8 @@ function compareRequest(format = false) {
 function resetCopy() {
   window.clearTimeout(copyFeedback)
   copyFeedback = undefined
+  copyReply?.('')
+  copyReply = undefined
   copyRequest++
   for (const { id, label } of copyActions) element(id + '-label').textContent = label
   element('copy-status').textContent = ''
@@ -114,10 +122,12 @@ function update(resetPosition = false, format = false) {
   window.clearTimeout(pending)
   pending = undefined
   cancelComparison()
+  resultWorker?.terminate()
+  resultWorker = undefined
   const request = compareRequest(format)
   resetCopy()
 
-  function show(result: Comparison) {
+  function show(result: DisplayComparison) {
     comparison = result
     if (result.formatted) Object.assign(raw, result.formatted)
     selected = undefined
@@ -145,18 +155,43 @@ function update(resetPosition = false, format = false) {
   element('compare-status').textContent = 'Comparing…'
   for (const { id } of copyActions) button(id).disabled = true
   button('format').disabled = true
-  let received: Comparison | undefined
-  worker.onmessage = (event: MessageEvent<CompareMessage>) => {
-    if (comparisonWorker !== worker) return
-    const message = event.data
-    if (message.kind === 'start') received = message.result
-    else if (received) {
-      if (message.kind === 'rows') received.rows.push(...message.rows)
-      else if (message.kind === 'changes') received.changes.push(...message.changes)
-      else {
-        cancelComparison()
-        show(received)
+  const pages = { rows: new Map<number, Page>(), changes: new Map<number, Page>() }
+  const requested = new Set<string>()
+  function put(page: Page) {
+    const cache = pages[page.list]
+    cache.set(page.start, page)
+    if (cache.size > 64) cache.delete(cache.keys().next().value!)
+    requested.delete(page.list + page.start)
+  }
+  function list<T>(name: ListName, length: number) {
+    return { length, at(index: number) {
+      if (index < 0 || index >= length) return undefined
+      const start = Math.floor(index / pageSize) * pageSize
+      const cached = pages[name].get(start)
+      if (cached) return cached.items[index - start] as T
+      const key = name + start
+      if (!requested.has(key)) {
+        requested.add(key)
+        worker.postMessage({ kind: 'page', list: name, start })
       }
+      return undefined
+    } }
+  }
+  worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
+    const message = event.data
+    if (message.kind === 'ready' && comparisonWorker === worker) {
+      comparisonWorker = undefined
+      resultWorker = worker
+      element('compare-status').textContent = ''
+      message.initial.forEach(put)
+      show({ ...message.metadata, rows: list<DiffRow>('rows', message.rows), changes: list<Change>('changes', message.changes) })
+    } else if (resultWorker === worker && message.kind === 'page') {
+      put(message.page)
+      if (message.page.list === 'changes') paths.refresh(message.page.start, pageSize)
+      else for (const side of sides) diffLists[side].refresh()
+    } else if (resultWorker === worker && message.kind === 'copy' && message.id === copyRequest) {
+      copyReply?.(message.text)
+      copyReply = undefined
     }
   }
   worker.onerror = event => {
@@ -165,7 +200,7 @@ function update(resetPosition = false, format = false) {
     cancelComparison()
     element('compare-status').textContent = 'Comparison failed. Edit an input to retry.'
   }
-  worker.postMessage(request)
+  worker.postMessage({ kind: 'compare', request })
 }
 
 const labels = { empty: 'Empty', json: 'JSON', env: '.ENV', text: 'Text' }
@@ -207,14 +242,10 @@ function highlight(text: string, code: HTMLElement) {
 
 function diffLine(row: DiffRow, side: Side, index: number) {
   const cell = row[side]
-  let kind = row.kind
-  if (row.kind === 'modified' && row.before?.identity !== row.after?.identity) {
-    if (cell?.changes.some(id => comparison.changes[id].kind === 'modified')) kind = 'modified'
-    else kind = side === 'before' ? 'removed' : 'added'
-  }
+  const kind = (side === 'before' ? row.beforeKind : row.afterKind) ?? row.kind
   const line = create('div', 'diff-line ' + (cell ? kind : 'gap'))
   line.dataset.row = String(index)
-  if (cell?.changes.includes(selected ?? -1)) line.classList.add('chosen')
+  if (selected !== undefined && cell?.changeId === selected) line.classList.add('chosen')
   const number = create('span', 'line-number', cell ? String(cell.number) : '')
   const marker = create('span', 'line-marker', cell ? markers[kind] : '')
   marker.setAttribute('aria-hidden', 'true')
@@ -230,7 +261,10 @@ function diffLine(row: DiffRow, side: Side, index: number) {
 
 function diffDisplayLine(side: Side, index: number) {
   const row = visibleRows?.[index] ?? index
-  if (row >= 0) return diffLine(comparison.rows[row], side, row)
+  if (row >= 0) {
+    const data = comparison.rows.at(row)
+    return data ? diffLine(data, side, row) : create('div', 'diff-line gap')
+  }
   const start = ~row
   const count = (folds.get(start) ?? start + 1) - start
   const fold = create('button', 'fold', expanded.has(start) ? '⌃  Hide ' + count + ' unchanged'
@@ -245,7 +279,7 @@ function renderDiff() {
   const { rows, stats, widths, unchanged } = comparison
   folds.clear()
   visibleRows = undefined
-  if (collapse.checked) {
+  if (collapse.checked && unchanged.length) {
     visibleRows = []
     let index = 0
     for (const [start, end] of unchanged) {
@@ -272,11 +306,15 @@ function renderDiff() {
 }
 
 function pathItem(index: number) {
-  const change = comparison.changes[index]
-  const path = create('button', 'path-item ' + change.kind)
+  const change = comparison.changes.at(index)
+  const path = create('button', 'path-item ' + (change?.kind ?? ''))
   path.type = 'button'
   path.dataset.change = String(index)
   path.setAttribute('aria-pressed', String(selected === index))
+  if (!change) {
+    path.setAttribute('aria-label', 'Loading change')
+    return path
+  }
   path.title = change.beforePath && change.afterPath && change.beforePath !== change.afterPath
     ? 'Before ' + change.beforePath + ' → After ' + change.afterPath : change.path
   const mark = create('span', 'path-marker', markers[change.kind])
@@ -298,7 +336,8 @@ function renderPaths() {
   for (const { id } of copyActions) button(id).disabled = changes.length === 0 || comparisonWorker !== undefined
   if (changes.length) paths.show(changes.length)
   else {
-    const order = rows.some(row => row.kind !== 'same')
+    const firstRun = comparison.unchanged[0]
+    const order = rows.length > 0 && !(firstRun?.[0] === 0 && firstRun[1] === rows.length)
     const message = order ? 'Only key order changed.' : rows.length ? 'No changes found.' : 'Changes appear here when you compare payloads.'
     paths.clear(create('p', 'path-empty', message))
   }
@@ -313,7 +352,7 @@ function jumpTo(index: number) {
   }
   const position = visibleRows?.indexOf(row) ?? row
   for (const side of sides) diffLists[side].reveal(position, true)
-  const side = comparison.changes[index].kind === 'removed' ? 'before' : 'after'
+  const side = comparison.changes.at(index)?.kind === 'removed' ? 'before' : 'after'
   const pane = panes[side]
   const bounds = pane.getBoundingClientRect()
   if (bounds.top < 0 || bounds.bottom > window.innerHeight) {
@@ -416,36 +455,31 @@ button('clear').addEventListener('click', () => {
   update(true)
   editors.before.view.focus()
 })
-function fullDiffText() {
-  const { changes, stats } = comparison
-  const summary = '+' + stats.added + ' added | -' + stats.removed + ' removed | ~' + stats.modified + ' modified'
-  const blocks = changes.map(change => {
-    const heading = markers[change.kind] + ' ' + change.path
-    const values = sides.map(side => {
-      const sidePath = side === 'before' ? change.beforePath : change.afterPath
-      const label = side === 'before' ? 'Before' : 'After'
-      const location = sidePath && sidePath !== change.path ? ' (' + sidePath + ')' : ''
-      const value = change[side]
-      const text = value === undefined ? '(missing)' : mask.checked ? '***' : value || '""'
-      return '  ' + label + location + ': ' + text.replace(/\r\n?|\n/g, '\n    ')
-    })
-    return [heading, ...values].join('\n')
-  })
-  return [summary, ...blocks].join('\n\n')
-}
-
 for (const { id, includeValues } of copyActions) {
   button(id).addEventListener('click', async () => {
     if (pending !== undefined) update()
     if (comparisonWorker || !comparison.changes.length) return
     resetCopy()
     const request = copyRequest
-    const clipboard = includeValues
-      ? fullDiffText()
-      : [...new Set(comparison.changes.map(change => change.path))].join('\n')
+    const worker = resultWorker
+    const clipboard = worker ? new Promise<string>(resolve => {
+      copyReply = resolve
+      worker.postMessage({ kind: 'copy', id: request, includeValues, mask: mask.checked })
+    }) : copyText(comparison.changes as Change[], comparison.stats, includeValues, mask.checked)
+    if (request !== copyRequest) return
     let status = 'Copied'
     try {
-      await navigator.clipboard.writeText(clipboard)
+      if (clipboard instanceof Promise && typeof ClipboardItem !== 'undefined') {
+        const contents = clipboard.then(text => {
+          if (request !== copyRequest) throw new Error('Copy superseded')
+          return new Blob([text], { type: 'text/plain' })
+        })
+        await navigator.clipboard.write([new ClipboardItem({ 'text/plain': contents })])
+      } else {
+        const text = await clipboard
+        if (request !== copyRequest) return
+        await navigator.clipboard.writeText(text)
+      }
     } catch {
       status = 'Clipboard unavailable'
     }

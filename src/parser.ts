@@ -33,6 +33,15 @@ function isJson(value: unknown): value is JsonValue {
 
 function readJson(source: string): JsonValue {
   try {
+    // Short integers are exact in binary64. A match inside a string only selects the slower parser.
+    if (!/\d{16}|\d[.eE]/.test(source)) {
+      try {
+        const value: unknown = JSON.parse(source)
+        if (isJson(value)) return value
+      } catch {
+        // Use the existing parser for consistent offsets on malformed input.
+      }
+    }
     const result = parse(source, null, {
       parseNumber: text => (/^-?\d{1,15}$/.test(text) || isSafeNumber(text)) ? Number(text) : new LosslessNumber(text),
       onDuplicateKey: ({ newValue }) => newValue,

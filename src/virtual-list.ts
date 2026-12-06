@@ -10,27 +10,55 @@ export function virtualList(viewport: HTMLElement, rowSize: number, renderRow: (
     const first = Math.max(0, visible - buffer)
     const last = Math.min(count, visible + Math.ceil(viewport.clientHeight / rowSize) + buffer + 1)
     if (!force && first === start && last === end) return
+    const overlap = !force && first < end && last > start
+    if (overlap) {
+      // Keep the common rows mounted, including keyboard focus and highlighted tokens.
+      while (start < first) {
+        content.firstElementChild?.remove()
+        start++
+      }
+      while (end > last) {
+        content.lastElementChild?.remove()
+        end--
+      }
+      while (start > first) content.prepend(rowAt(--start))
+      while (end < last) content.append(rowAt(end++))
+      setPadding()
+      return
+    }
     start = first
     end = last
     const focused = content.contains(document.activeElement) ? document.activeElement : null
     const fragment = document.createDocumentFragment()
     let nextFocus: HTMLElement | undefined
     for (let index = first; index < last; index++) {
-      const row = renderRow(index)
-      row.dataset.virtualIndex = String(index)
+      const row = rowAt(index)
       if (focused instanceof HTMLElement && focused.dataset.virtualIndex === String(index)) nextFocus = row
       fragment.append(row)
     }
-    content.style.paddingBlockStart = first * rowSize + 'px'
-    content.style.paddingBlockEnd = (count - last) * rowSize + 'px'
+    setPadding()
     content.replaceChildren(fragment)
     nextFocus?.focus({ preventScroll: true })
+  }
+
+  function rowAt(index: number) {
+    const row = renderRow(index)
+    row.dataset.virtualIndex = String(index)
+    return row
+  }
+
+  function setPadding() {
+    content.style.paddingBlockStart = start * rowSize + 'px'
+    content.style.paddingBlockEnd = (count - end) * rowSize + 'px'
   }
 
   viewport.addEventListener('scroll', () => paint())
   new ResizeObserver(() => paint()).observe(viewport)
 
   return {
+    refresh(first = 0, length = count) {
+      if (first < end && first + length > start) paint(true)
+    },
     show(size: number, width = '') {
       count = size
       content.style.minWidth = width

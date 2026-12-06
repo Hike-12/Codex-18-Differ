@@ -1,12 +1,12 @@
 import { expect, test } from '@playwright/test'
 
-test('compares 10,000 and 100,000 JSON lines locally with bounded DOM', async ({ page, context }, testInfo) => {
-  test.skip(testInfo.project.name === 'mobile', 'Large payload benchmark runs on desktop.')
+test('compares 10,000 and 100,000 JSON lines locally with bounded DOM', async ({ page, context }) => {
   test.setTimeout(60_000)
   const errors: string[] = []
   const requests: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   await page.goto('/')
   await page.evaluate(() => document.fonts.ready.then(() => undefined))
   page.on('request', request => { if (/^https?:/.test(request.url())) requests.push(request.url()) })
@@ -60,6 +60,13 @@ test('compares 10,000 and 100,000 JSON lines locally with bounded DOM', async ({
   await expect(last).toContainText('field99999')
   await last.press('Enter')
   await expect(page.getByLabel('After diff', { exact: true }).locator('.chosen')).toContainText('"field99999": -1')
+  await page.getByRole('button', { name: 'Copy Full Diff' }).click()
+  await expect(page.locator('#copy-diff')).toHaveText('Copied')
+  expect(await page.evaluate(async () => {
+    const report = (await navigator.clipboard.readText()).replace(/\r\n/g, '\n')
+    return report.startsWith('+0 added | -0 removed | ~100000 modified') &&
+      report.endsWith('~ $.field99999\n  Before: 99999\n  After: -1')
+  })).toBe(true)
   expect(requests).toEqual([])
   expect(errors).toEqual([])
 })

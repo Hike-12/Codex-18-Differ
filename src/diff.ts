@@ -21,11 +21,13 @@ interface Cell {
   number: number
   text: string
   masked: string
-  changes: number[]
+  changeId?: number
 }
 
 export interface DiffRow {
   kind: RowKind
+  beforeKind?: RowKind
+  afterKind?: RowKind
   before?: Cell
   after?: Cell
 }
@@ -49,7 +51,7 @@ interface JsonNode {
   key: PathSegment | undefined
   value: JsonValue
   children: JsonNode[]
-  changes: number[]
+  changeId?: number
 }
 
 export function jsonPath(parent: string, key: PathSegment): string {
@@ -73,6 +75,12 @@ function numericKey(value: number | LosslessNumber): string {
 
 function isNumber(value: JsonValue): value is number | LosslessNumber {
   return typeof value === 'number' || value instanceof LosslessNumber
+}
+
+function jsonText(value: JsonValue): string {
+  // Containers and lossless numbers require the lossless serializer.
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  return stringify(value)!
 }
 
 function fingerprint(value: JsonValue, ignoreArrayOrder: boolean): string {
@@ -102,7 +110,7 @@ function buildTree(value: JsonValue, options: TreeOptions, nextId: () => number)
       if (options.sortKeys) keys.sort(compareStrings)
       children = keys.map(name => build(current[name], jsonPath(path, name), name))
     }
-    return { id: nextId(), path, key, value: current, children, changes: [] }
+    return { id: nextId(), path, key, value: current, children, changeId: undefined }
   }
   return build(value, '$')
 }
@@ -198,6 +206,11 @@ function compareTrees(before: Slot<JsonNode>, after: Slot<JsonNode>, options: Tr
       return
     }
     if (isObject(before.value) && isObject(after.value)) {
+      if (before.children.length === after.children.length &&
+        before.children.every((child, index) => child.key === after.children[index].key)) {
+        before.children.forEach((child, index) => compareTrees(child, after.children[index], options, changes))
+        return
+      }
       const left = new Map(before.children.map(node => [node.key, node]))
       const right = new Map(after.children.map(node => [node.key, node]))
       for (const name of new Set([...left.keys(), ...right.keys()])) {
@@ -206,36 +219,37 @@ function compareTrees(before: Slot<JsonNode>, after: Slot<JsonNode>, options: Tr
       return
     }
     if (before.value === after.value) return
-    if (isNumber(before.value) && isNumber(after.value) && numericKey(before.value) === numericKey(after.value)) return
+    if ((before.value instanceof LosslessNumber || after.value instanceof LosslessNumber) &&
+      isNumber(before.value) && isNumber(after.value) && numericKey(before.value) === numericKey(after.value)) return
   }
   const id = changes.length
-  before?.changes.push(id)
-  after?.changes.push(id)
+  if (before) before.changeId = id
+  if (after) after.changeId = id
   changes.push({
     kind: before && after ? 'modified' : after ? 'added' : 'removed',
     path: after?.path ?? before?.path ?? '$',
     beforePath: before?.path,
     afterPath: after?.path,
-    before: before && stringify(before.value),
-    after: after && stringify(after.value),
+    before: before && jsonText(before.value),
+    after: after && jsonText(after.value),
   })
 }
 
 function jsonCells(root: Slot<JsonNode>): Cell[] {
   const lines: Cell[] = []
-  function write(node: JsonNode, depth: number, comma: boolean, inherited: number[]) {
+  function write(node: JsonNode, depth: number, comma: boolean, inherited?: number) {
     const indent = '  '.repeat(depth)
     const label = typeof node.key === 'string' ? JSON.stringify(node.key) + ': ' : ''
     const prefix = indent + label
     const suffix = comma ? ',' : ''
-    const changes = node.changes.length ? node.changes : inherited
+    const changeId = node.changeId ?? inherited
     const add = (part: string, text: string, masked = text) => {
-      lines.push({ identity: node.id + part, number: lines.length + 1, text, masked, changes })
+      lines.push({ identity: node.id + part, number: lines.length + 1, text, masked, changeId })
     }
     const isArray = Array.isArray(node.value)
     const branch = isArray || isObject(node.value)
     if (!branch) {
-      add(':value', prefix + stringify(node.value) + suffix, prefix + '"***"' + suffix)
+      add(':value', prefix + jsonText(node.value) + suffix, prefix + '"***"' + suffix)
       return
     }
     const open = isArray ? '[' : '{'
@@ -245,10 +259,10 @@ function jsonCells(root: Slot<JsonNode>): Cell[] {
       return
     }
     add(':open', prefix + open)
-    node.children.forEach((child, index) => write(child, depth + 1, index < node.children.length - 1, changes))
+    node.children.forEach((child, index) => write(child, depth + 1, index < node.children.length - 1, changeId))
     add(':close', indent + close + suffix)
   }
-  if (root) write(root, 0, false, [])
+  if (root) write(root, 0, false)
   return lines
 }
 
@@ -260,11 +274,14 @@ export function formatJson(value: JsonValue, options: TreeOptions & { mask?: boo
 function rowKind(before: Slot<Cell>, after: Slot<Cell>): RowKind {
   if (!before) return 'added'
   if (!after) return 'removed'
-  if (before.identity !== after.identity || before.changes.length || after.changes.length) return 'modified'
+  if (before.identity !== after.identity || before.changeId !== undefined || after.changeId !== undefined) return 'modified'
   return 'same'
 }
 
 function alignCells(before: Cell[], after: Cell[]): DiffRow[] {
+  if (before.length === after.length && before.every((cell, index) => cell.identity === after[index].identity)) {
+    return before.map((left, index) => ({ kind: rowKind(left, after[index]), before: left, after: after[index] }))
+  }
   return align(before, after, cell => cell.identity, true)
     .map(([left, right]) => ({ kind: rowKind(left, right), before: left, after: right }))
 }
@@ -288,7 +305,7 @@ function compareEnv(before: ReadonlyMap<string, string>, after: ReadonlyMap<stri
       const id = changed.get(key)
       return {
         identity: key, number: index + 1, text: formatEnvEntry(key, entries.get(key) ?? ''),
-        masked: key + '=***', changes: id === undefined ? [] : [id],
+        masked: key + '=***', changeId: id,
       }
     })
   }
@@ -303,12 +320,12 @@ function compareText(before: string, after: string, changes: Change[]): DiffRow[
     const kind = a === undefined ? 'added' : b === undefined ? 'removed' : a === b ? 'same' : 'modified'
     const beforePath = a === undefined ? undefined : 'Line ' + ++leftLine
     const afterPath = b === undefined ? undefined : 'Line ' + ++rightLine
-    const ids = kind === 'same' ? [] : [changes.length]
+    const changeId = kind === 'same' ? undefined : changes.length
     if (kind !== 'same') {
       changes.push({ kind, path: afterPath ?? beforePath ?? 'Line 1', beforePath, afterPath, before: a, after: b })
     }
     function cell(text: Slot<string>, number: number): Slot<Cell> {
-      return text === undefined ? undefined : { identity: text, text, number, masked: text ? '***' : '', changes: ids }
+      return text === undefined ? undefined : { identity: text, text, number, masked: text ? '***' : '', changeId }
     }
     return { kind, before: cell(a, leftLine), after: cell(b, rightLine) }
   })

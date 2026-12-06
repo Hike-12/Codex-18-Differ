@@ -39,14 +39,20 @@ export function prepareComparison(request: CompareRequest) {
   let run = -1
   for (let index = 0; index < rows.length; index++) {
     const row = rows[index]
+    const leftId = row.before?.changeId
+    const rightId = row.after?.changeId
+    if (row.kind === 'modified' && row.before?.identity !== row.after?.identity) {
+      row.beforeKind = leftId !== undefined && changes[leftId].kind === 'modified' ? 'modified' : 'removed'
+      row.afterKind = rightId !== undefined && changes[rightId].kind === 'modified' ? 'modified' : 'added'
+    }
     if (row.kind === 'same') {
       if (run < 0) run = index
     } else if (run >= 0) {
       unchanged.push([run, index])
       run = -1
     }
-    for (const id of row.before?.changes ?? []) if (jumpRows[id] < 0) jumpRows[id] = index
-    for (const id of row.after?.changes ?? []) if (jumpRows[id] < 0) jumpRows[id] = index
+    if (leftId !== undefined && jumpRows[leftId] < 0) jumpRows[leftId] = index
+    if (rightId !== undefined && jumpRows[rightId] < 0) jumpRows[rightId] = index
     widths.before = Math.max(widths.before, row.before?.text.length ?? 0)
     widths.after = Math.max(widths.after, row.after?.text.length ?? 0)
     widths.maskedBefore = Math.max(widths.maskedBefore, row.before?.masked.length ?? 0)
@@ -63,8 +69,29 @@ export function prepareComparison(request: CompareRequest) {
 
 export type Comparison = ReturnType<typeof prepareComparison>
 
-export type CompareMessage =
-  | { kind: 'start'; result: Comparison }
-  | { kind: 'rows'; rows: Comparison['rows'] }
-  | { kind: 'changes'; changes: Comparison['changes'] }
-  | { kind: 'done' }
+export const pageSize = 256
+export type ListName = 'rows' | 'changes'
+export type Page = { list: ListName; start: number; items: Comparison['rows'] | Comparison['changes'] }
+export type WorkerRequest = { kind: 'compare'; request: CompareRequest } |
+  { kind: 'page'; list: ListName; start: number } |
+  { kind: 'copy'; id: number; includeValues: boolean; mask: boolean }
+export type WorkerResponse = { kind: 'ready'; metadata: Omit<Comparison, ListName>; rows: number; changes: number; initial: Page[] } |
+  { kind: 'page'; page: Page } | { kind: 'copy'; id: number; text: string }
+
+export function copyText(changes: Comparison['changes'], stats: Comparison['stats'], includeValues: boolean, mask: boolean) {
+  if (!includeValues) return [...new Set(changes.map(change => change.path))].join('\n')
+  const lines = ['+' + stats.added + ' added | -' + stats.removed + ' removed | ~' + stats.modified + ' modified']
+  const markers = { added: '+', removed: '\u2212', modified: '~' }
+  for (const change of changes) {
+    lines.push('', markers[change.kind] + ' ' + change.path)
+    for (const side of ['before', 'after'] as const) {
+      const path = side === 'before' ? change.beforePath : change.afterPath
+      const label = side === 'before' ? 'Before' : 'After'
+      const location = path && path !== change.path ? ' (' + path + ')' : ''
+      const value = change[side]
+      const text = value === undefined ? '(missing)' : mask ? '***' : value || '""'
+      lines.push('  ' + label + location + ': ' + text.replace(/\r\n?|\n/g, '\n    '))
+    }
+  }
+  return lines.join('\n')
+}
