@@ -48,8 +48,12 @@ test('compares payloads locally through the workspace', async ({ page, context }
   expect(clipboard.split(/\r?\n/)).toContain('$.data.pricing.total')
   expect(clipboard).not.toContain('135')
 
-  await beforePane.evaluate(node => { node.scrollTop = 89 })
-  await expect.poll(() => afterPane.evaluate(node => node.scrollTop)).toBe(89)
+  const scrolled = await beforePane.evaluate(node => {
+    node.scrollTop = (node.scrollHeight - node.clientHeight) / 2
+    return node.scrollTop
+  })
+  expect(scrolled).toBeGreaterThan(0)
+  await expect.poll(() => afterPane.evaluate(node => node.scrollTop)).toBe(scrolled)
   await page.getByLabel('Show only changes').check()
   const fold = beforePane.getByRole('button', { name: /unchanged line/ }).first()
   await fold.click()
