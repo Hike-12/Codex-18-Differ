@@ -79,9 +79,10 @@ button > svg { flex: 0 0 16px; width: 16px; height: 16px; }
 h1, h2, h3, p { margin: 0; }
 h1 { font-size: clamp(40px, 6vw, 64px); line-height: 1; font-weight: 740; letter-spacing: -.055em; }
 .intro p { margin-top: var(--space); color: var(--muted); font-size: 18px; line-height: 1.4; }
-.sample { min-height: 44px; background: var(--accent); border-color: var(--accent); color: var(--canvas); padding-inline: 16px; }
-.sample:not(:disabled):hover, .sample:not(:disabled):active { background: var(--accent-hover); }
-.sample:focus-visible { outline-color: var(--editor-focus); }
+.sample, .copy-primary { background: var(--accent); border-color: var(--accent); color: var(--canvas); }
+.sample { min-height: 44px; padding-inline: 16px; }
+:is(.sample, .copy-primary):not(:disabled):is(:hover, :active) { background: var(--accent-hover); }
+:is(.sample, .copy-primary):focus-visible { outline-color: var(--editor-focus); }
 .inputs, .panel { min-width: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); overflow: clip; }
 .input-toolbar {
   min-height: 54px;
@@ -243,8 +244,8 @@ textarea:focus-visible { outline-color: var(--editor-focus); }
 .path-detail { grid-area: detail; color: var(--muted); }
 .path-item .path-arrow { grid-area: jump; align-self: center; color: var(--dim); }
 .path-empty { padding: 14px 12px; color: var(--muted); font-size: 12px; }
-.path-footer { padding: 9px 12px; background: var(--surface); }
-.path-footer button { width: 100%; }
+.path-footer { display: flex; flex-wrap: wrap; gap: var(--space); padding: 9px 12px; background: var(--surface); }
+.path-footer button { flex: 1 0 auto; }
 * { scrollbar-width: thin; scrollbar-color: #a4a394 transparent; }
 ::selection { color: var(--canvas); background: var(--accent); }
 .editor textarea::selection { color: var(--editor); background: var(--editor-focus); }

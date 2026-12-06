@@ -48,6 +48,14 @@ test('compares payloads locally through the workspace', async ({ page, context }
   expect(clipboard.split(/\r?\n/)).toContain('$.data.pricing.total')
   expect(clipboard).not.toContain('135')
 
+  await page.getByRole('button', { name: 'Copy Full Diff' }).click()
+  await expect(page.locator('#copy-diff')).toHaveText('Copied')
+  const report = (await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n')
+  expect(report).toContain('+2 added | -1 removed | ~3 modified')
+  expect(report).toContain('~ $.data.pricing.total\n  Before: 110\n  After: 135')
+  expect(report).toContain('$.data.pricing.billingCycle\n  Before: (missing)\n  After: "monthly"')
+  expect(report).toContain('$.data.pricing.legacyRate\n  Before: 0.15\n  After: (missing)')
+
   const scrolled = await beforePane.evaluate(node => {
     node.scrollTop = (node.scrollHeight - node.clientHeight) / 2
     return node.scrollTop
@@ -83,6 +91,11 @@ test('compares payloads locally through the workspace', async ({ page, context }
   await expect(after).not.toHaveValue(/test_after_value/)
   await expect(page.locator('body')).not.toContainText('test_after_value')
   await expect(before).toHaveAttribute('readonly', '')
+  await page.getByRole('button', { name: 'Copy Full Diff' }).click()
+  await expect(page.locator('#copy-status')).toHaveText('Copied full diff with values masked')
+  const maskedReport = (await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n')
+  expect(maskedReport).toContain('$.token\n  Before: ***\n  After: ***')
+  expect(maskedReport).not.toMatch(/test_(before|after)_value/)
   await page.getByLabel('Mask secrets').uncheck()
   await expect(before).toHaveValue(/test_before_value/)
   await after.fill('{\n  "total": \n}')

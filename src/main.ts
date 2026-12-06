@@ -48,6 +48,10 @@ let comparison = calculate()
 let selected: number | undefined
 let pending: number | undefined
 let copyRequest = 0
+const copyActions = [
+  { id: 'copy-diff', label: 'Copy Full Diff', includeValues: true },
+  { id: 'copy', label: 'Copy Changed Paths', includeValues: false },
+]
 let jumpRows = new Map<number, number>()
 
 function create<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string): HTMLElementTagNameMap[K] {
@@ -63,7 +67,7 @@ function calculate() {
 
 function resetCopy() {
   copyRequest++
-  element('copy-label').textContent = 'Copy Changed Paths'
+  for (const { id, label } of copyActions) element(id + '-label').textContent = label
   element('copy-status').textContent = ''
 }
 
@@ -215,7 +219,7 @@ function renderPaths() {
   const title = format === 'env' ? 'Changed keys' : format === 'text' ? 'Changed lines' : 'Changed paths'
   element('paths-heading').textContent = title
   element('paths-count').textContent = String(changes.length)
-  button('copy').disabled = changes.length === 0
+  for (const { id } of copyActions) button(id).disabled = changes.length === 0
   const fragment = document.createDocumentFragment()
   changes.forEach((change, index) => {
     const path = create('button', 'path-item ' + change.kind)
@@ -344,6 +348,7 @@ collapse.addEventListener('change', () => {
   for (const side of sides) panes[side].scrollTop = 0
 })
 mask.addEventListener('change', () => {
+  resetCopy()
   if (pending !== undefined) update()
   else {
     renderEditors()
@@ -379,20 +384,44 @@ button('clear').addEventListener('click', () => {
   update(true)
   editors.before.textarea.focus()
 })
-button('copy').addEventListener('click', async () => {
-  if (pending !== undefined) update()
-  if (!comparison.changes.length) return
-  const request = ++copyRequest
-  const paths = [...new Set(comparison.changes.map(change => change.path))].join('\n')
-  let status = 'Copied'
-  try {
-    await navigator.clipboard.writeText(paths)
-  } catch {
-    status = 'Clipboard unavailable'
-  }
-  if (request !== copyRequest) return
-  element('copy-label').textContent = status
-  element('copy-status').textContent = status
-})
+function fullDiffText() {
+  const { changes, stats } = comparison
+  const summary = '+' + stats.added + ' added | -' + stats.removed + ' removed | ~' + stats.modified + ' modified'
+  const blocks = changes.map(change => {
+    const heading = markers[change.kind] + ' ' + change.path
+    const values = sides.map(side => {
+      const sidePath = side === 'before' ? change.beforePath : change.afterPath
+      const label = side === 'before' ? 'Before' : 'After'
+      const location = sidePath && sidePath !== change.path ? ' (' + sidePath + ')' : ''
+      const value = change[side]
+      const text = value === undefined ? '(missing)' : mask.checked ? '***' : value || '""'
+      return '  ' + label + location + ': ' + text.replace(/\r\n?|\n/g, '\n    ')
+    })
+    return [heading, ...values].join('\n')
+  })
+  return [summary, ...blocks].join('\n\n')
+}
+
+for (const { id, includeValues } of copyActions) {
+  button(id).addEventListener('click', async () => {
+    if (pending !== undefined) update()
+    if (!comparison.changes.length) return
+    resetCopy()
+    const request = copyRequest
+    const clipboard = includeValues
+      ? fullDiffText()
+      : [...new Set(comparison.changes.map(change => change.path))].join('\n')
+    let status = 'Copied'
+    try {
+      await navigator.clipboard.writeText(clipboard)
+    } catch {
+      status = 'Clipboard unavailable'
+    }
+    if (request !== copyRequest) return
+    element(id + '-label').textContent = status
+    element('copy-status').textContent = status === 'Copied' && includeValues && mask.checked
+      ? 'Copied full diff with values masked' : status
+  })
+}
 
 update(true)
