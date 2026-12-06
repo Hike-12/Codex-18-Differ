@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#101112">
+  <meta name="theme-color" content="#FAF9F6">
   <meta name="description" content="Compare API responses, .env files, and text locally in your browser.">
   <link rel="icon" href="data:,">
   <title>LocalDiff | Payload diff</title>
@@ -21,7 +21,7 @@
         <h1>Payload diff</h1>
         <p>Compare API responses, Python dicts, .env files, and plain text.</p>
       </div>
-      <button id="sample" class="sample" type="button"><span aria-hidden="true">▷</span> Load Sample API Diff</button>
+      <button id="sample" class="sample" type="button"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 13 8l-7 4.5z"/></svg> Load Sample API Diff</button>
     </div>
     <section class="inputs" aria-label="Payload inputs">
       <div class="input-toolbar">
@@ -33,9 +33,9 @@
           <label><input type="radio" name="mode" value="text"><span>Text</span></label>
         </fieldset>
         <div class="actions">
-          <button id="swap" type="button"><span aria-hidden="true">⇄</span> Swap</button>
-          <button id="format" type="button"><span aria-hidden="true">{ }</span> Format</button>
-          <button id="clear" type="button"><span aria-hidden="true">×</span> Clear</button>
+          <button id="swap" type="button"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 5h10m-3-3 3 3-3 3m4 3h-10m3-3-3 3 3 3"/></svg> Swap</button>
+          <button id="format" type="button"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="m6 4-4 4 4 4m4-8 4 4-4 4"/></svg> Format</button>
+          <button id="clear" type="button"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="m4 4 8 8m0-8-8 8"/></svg> Clear</button>
         </div>
       </div>
       <div class="editors">
@@ -98,7 +98,7 @@
         </div>
         <div id="path-list" class="path-list"></div>
         <div class="path-footer">
-          <button id="copy" type="button"><span aria-hidden="true">⧉</span> <span id="copy-label">Copy Changed Paths</span></button>
+          <button id="copy" type="button"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1"/><path d="M10.5 5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1H5"/></svg> <span id="copy-label">Copy Changed Paths</span></button>
           <span id="copy-status" class="visually-hidden" role="status"></span>
         </div>
       </section>
