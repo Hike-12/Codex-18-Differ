@@ -64,6 +64,11 @@ function compareStrings(before: string, after: string): number {
 }
 
 function numericKey(value: number | LosslessNumber): string {
+  if (typeof value === 'number' && Number.isSafeInteger(value)) {
+    if (value === 0) return '0'
+    const digits = String(Math.abs(value))
+    return (value < 0 ? '-' : '') + digits.replace(/0+$/, '') + 'e' + (digits.length - 1)
+  }
   const [mantissa, exponent = '0'] = String(value).toLowerCase().split('e')
   const [integer, fractional = ''] = mantissa.replace('-', '').split('.')
   const digits = integer + fractional
@@ -77,7 +82,7 @@ function isNumber(value: JsonValue): value is number | LosslessNumber {
   return typeof value === 'number' || value instanceof LosslessNumber
 }
 
-function jsonText(value: JsonValue): string {
+export function jsonText(value: JsonValue): string {
   // Containers and lossless numbers require the lossless serializer.
   if (value === null || typeof value !== 'object') return JSON.stringify(value)
   return stringify(value)!
@@ -194,6 +199,18 @@ function align<T>(before: T[], after: T[], key: (value: T) => string, unique = f
   return pairs
 }
 
+// With equal lengths, any insertion or deletion in the alignment adds a row.
+export function arraysAlignByIndex(left: JsonValue[], right: JsonValue[]): boolean {
+  if (left.length !== right.length) return false
+  if (left.every((value, index) => value === right[index])) return true
+  return align(left, right, value => fingerprint(value, false)).length === left.length
+}
+
+export function equalScalar(left: JsonValue, right: JsonValue): boolean {
+  return left === right || ((left instanceof LosslessNumber || right instanceof LosslessNumber) &&
+    isNumber(left) && isNumber(right) && numericKey(left) === numericKey(right))
+}
+
 function compareTrees(before: Slot<JsonNode>, after: Slot<JsonNode>, options: TreeOptions, changes: Change[]) {
   if (!before && !after) return
   if (before && after) {
@@ -218,9 +235,7 @@ function compareTrees(before: Slot<JsonNode>, after: Slot<JsonNode>, options: Tr
       }
       return
     }
-    if (before.value === after.value) return
-    if ((before.value instanceof LosslessNumber || after.value instanceof LosslessNumber) &&
-      isNumber(before.value) && isNumber(after.value) && numericKey(before.value) === numericKey(after.value)) return
+    if (equalScalar(before.value, after.value)) return
   }
   const id = changes.length
   if (before) before.changeId = id
@@ -267,8 +282,35 @@ function jsonCells(root: Slot<JsonNode>): Cell[] {
 }
 
 export function formatJson(value: JsonValue, options: TreeOptions & { mask?: boolean } = {}): string {
-  const tree = buildTree(value, options, () => 0)
-  return jsonCells(tree).map(line => options.mask ? line.masked : line.text).join('\n')
+  if (options.ignoreArrayOrder) {
+    const tree = buildTree(value, options, () => 0)
+    return jsonCells(tree).map(line => options.mask ? line.masked : line.text).join('\n')
+  }
+  const lines: string[] = []
+  function write(item: JsonValue, indent: string, label: string, comma: string) {
+    const prefix = indent + label
+    if (Array.isArray(item)) {
+      if (!item.length) { lines.push(prefix + '[]' + comma); return }
+      lines.push(prefix + '[')
+      item.forEach((child, index) => write(child, indent + '  ', '', index + 1 < item.length ? ',' : ''))
+      lines.push(indent + ']' + comma)
+    } else if (isObject(item)) {
+      const keys = Object.keys(item)
+      if (!keys.length) { lines.push(prefix + '{}' + comma); return }
+      if (options.sortKeys) keys.sort(compareStrings)
+      lines.push(prefix + '{')
+      const inner = indent + '  '
+      for (let index = 0; index < keys.length; index++) {
+        const key = keys[index]
+        write(item[key], inner, JSON.stringify(key) + ': ', index + 1 < keys.length ? ',' : '')
+      }
+      lines.push(indent + '}' + comma)
+    } else {
+      lines.push(prefix + (options.mask ? '"***"' : jsonText(item)) + comma)
+    }
+  }
+  write(value, '', '', '')
+  return lines.join('\n')
 }
 
 function rowKind(before: Slot<Cell>, after: Slot<Cell>): RowKind {
@@ -331,8 +373,8 @@ function compareText(before: string, after: string, changes: Change[]): DiffRow[
   })
 }
 
-export function compareInputs({ before, after, mode = 'auto', sortKeys = true, ignoreArrayOrder = false }: CompareOptions) {
-  const inputs = { before: parseInput(before, mode), after: parseInput(after, mode) }
+export function compareInputs({ before, after, mode = 'auto', sortKeys = true, ignoreArrayOrder = false }: CompareOptions,
+  inputs = { before: parseInput(before, mode), after: parseInput(after, mode) }) {
   const a = inputs.before
   const b = inputs.after
   const changes: Change[] = []

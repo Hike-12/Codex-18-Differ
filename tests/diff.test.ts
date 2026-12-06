@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { compareInputs, formatJson } from '../src/diff.ts'
+import { prepareComparison } from '../src/comparison.ts'
 import { parseInput } from '../src/parser.ts'
 
 test('alphabetizes keys at every depth, including objects inside arrays', () => {
@@ -12,6 +13,16 @@ test('alphabetizes keys at every depth, including objects inside arrays', () => 
   assert.equal(formatted.replace(/\s/g, ''), after)
   assert.ok(compareInputs({ before, after }).rows.every(row => row.kind === 'same'))
   assert.ok(compareInputs({ before, after, sortKeys: false }).rows.some(row => row.kind !== 'same'))
+})
+
+test('sorted formatting preserves numeric key order in the masked editor and copied values', () => {
+  const result = prepareComparison({
+    before: '{"payload":{"z":true,"10":9223372036854775807,"2":"secret","a":[]}}',
+    after: '{"payload":null}', mode: 'auto', sortKeys: true, ignoreArrayOrder: false, mask: true, format: true,
+  })
+  assert.equal(result.formatted?.before, '{\n  "payload": {\n    "10": 9223372036854775807,\n    "2": "secret",\n    "a": [],\n    "z": true\n  }\n}')
+  assert.equal(result.masked?.before, '{\n  "payload": {\n    "2": "***",\n    "10": "***",\n    "a": [],\n    "z": "***"\n  }\n}')
+  assert.equal(result.changes[0].before, '{"2":"secret","10":9223372036854775807,"a":[],"z":true}')
 })
 
 

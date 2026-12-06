@@ -11,11 +11,15 @@ export interface CompareRequest {
   format: boolean
 }
 
-function formatInput(raw: string, mode: Mode, sortKeys: boolean) {
-  const parsed = parseInput(raw, mode)
-  if (parsed.kind === 'json') return formatJson(parsed.value, { sortKeys })
-  if (parsed.kind === 'env') return parsed.formatted
-  return raw
+function prepareInput(raw: string, request: CompareRequest) {
+  const parsed = parseInput(raw, request.mode)
+  if (request.format && parsed.kind === 'json') {
+    const text = formatJson(parsed.value, { sortKeys: request.sortKeys })
+    // Sorting changes the insertion order used by masked editors and copied object values.
+    if (request.sortKeys && text !== raw) return { text, parsed: parseInput(text, request.mode) }
+    return { text, parsed }
+  }
+  return { text: request.format && parsed.kind === 'env' ? parsed.formatted : raw, parsed }
 }
 
 function describe(parsed: Parsed) {
@@ -28,11 +32,24 @@ function maskedInput(value: string, parsed: Parsed) {
   return value.replace(/[^\n]+/g, '***')
 }
 
-export function prepareComparison(request: CompareRequest) {
-  const { mode, sortKeys, format, mask } = request
-  const before = format ? formatInput(request.before, mode, sortKeys) : request.before
-  const after = format ? formatInput(request.after, mode, sortKeys) : request.after
-  const { inputs, rows, changes, stats, format: kind } = compareInputs({ ...request, before, after })
+export function prepareEditors(request: CompareRequest) {
+  const left = prepareInput(request.before, request)
+  const right = request.before === request.after ? left : prepareInput(request.after, request)
+  const before = left.text
+  const after = right.text
+  const maskedBefore = request.mask ? maskedInput(before, left.parsed) : undefined
+  return {
+    before, after, inputs: { before: left.parsed, after: right.parsed },
+    formatted: request.format ? { before, after } : undefined,
+    masked: maskedBefore === undefined ? undefined : {
+      before: maskedBefore, after: left === right ? maskedBefore : maskedInput(after, right.parsed),
+    },
+  }
+}
+
+export function prepareComparison(request: CompareRequest, editors = prepareEditors(request)) {
+  const { before, after, inputs, masked, formatted } = editors
+  const { rows, changes, stats, format: kind } = compareInputs({ ...request, before, after }, inputs)
   const jumpRows = new Int32Array(changes.length).fill(-1)
   const widths = { before: 0, after: 0, maskedBefore: 0, maskedAfter: 0 }
   const unchanged: [number, number][] = []
@@ -62,8 +79,7 @@ export function prepareComparison(request: CompareRequest) {
   return {
     inputs: { before: describe(inputs.before), after: describe(inputs.after) },
     format: kind, rows, changes, stats, jumpRows, widths, unchanged,
-    formatted: format ? { before, after } : undefined,
-    masked: mask ? { before: maskedInput(before, inputs.before), after: maskedInput(after, inputs.after) } : undefined,
+    formatted, masked,
   }
 }
 
@@ -78,8 +94,12 @@ export type WorkerRequest = { kind: 'compare'; request: CompareRequest } |
 export type WorkerResponse = { kind: 'ready'; metadata: Omit<Comparison, ListName>; rows: number; changes: number; initial: Page[] } |
   { kind: 'page'; page: Page } | { kind: 'copy'; id: number; text: string }
 
-export function copyText(changes: Comparison['changes'], stats: Comparison['stats'], includeValues: boolean, mask: boolean) {
-  if (!includeValues) return [...new Set(changes.map(change => change.path))].join('\n')
+export function copyText(changes: Iterable<Comparison['changes'][number]>, stats: Comparison['stats'], includeValues: boolean, mask: boolean) {
+  if (!includeValues) {
+    const paths = new Set<string>()
+    for (const change of changes) paths.add(change.path)
+    return [...paths].join('\n')
+  }
   const lines = ['+' + stats.added + ' added | -' + stats.removed + ' removed | ~' + stats.modified + ' modified']
   const markers = { added: '+', removed: '\u2212', modified: '~' }
   for (const change of changes) {

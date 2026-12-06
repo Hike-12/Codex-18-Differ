@@ -31,13 +31,28 @@ function isJson(value: unknown): value is JsonValue {
   return typeof value === 'object' && Object.values(value).every(isJson)
 }
 
+function needsLosslessNumbers(source: string): boolean {
+  // Short integers are exact. Most inputs can skip tokenization altogether.
+  if (!/\d{16}|\d[.eE]/.test(source)) return false
+  // Skip complete quoted strings, including escaped quotes. Only inspect numbers
+  // with a fraction, exponent, or enough digits to exceed binary64 precision.
+  const tokens = /"[^"\\]*(?:\\[\s\S][^"\\]*)*"|-?\d+(?:\.\d+(?:[eE][+-]?\d+)?|[eE][+-]?\d+)|-?\d{16,}/g
+  let match: RegExpExecArray | null
+  while ((match = tokens.exec(source)) !== null) {
+    if (match[0][0] !== '"' && !isSafeNumber(match[0])) return true
+  }
+  return false
+}
+
 function readJson(source: string): JsonValue {
   try {
-    // Short integers are exact in binary64. A match inside a string only selects the slower parser.
-    if (!/\d{16}|\d[.eE]/.test(source)) {
+    if (!needsLosslessNumbers(source)) {
       try {
-        const value: unknown = JSON.parse(source)
-        if (isJson(value)) return value
+        // Native parsing already guarantees JSON types, and the numeric scan guarantees
+        // finite values. A flat document cannot exceed the recursive traversal depth.
+        const value = JSON.parse(source) as JsonValue
+        const root = source.search(/\S/)
+        if ((source.indexOf('{', root + 1) < 0 && source.indexOf('[', root + 1) < 0) || isJson(value)) return value
       } catch {
         // Use the existing parser for consistent offsets on malformed input.
       }
