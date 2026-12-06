@@ -14,7 +14,7 @@
       <div>
         <span class="privacy"><i aria-hidden="true"></i> LOCAL ONLY <span aria-hidden="true">·</span> ZERO NETWORK</span>
         <h1>Payload diff</h1>
-        <p>Compare API responses, Python dicts, .env files, and plain text.</p>
+        <p>Compare API responses, Python dicts, .env files, and plain text. This browser saves your inputs for refresh.</p>
       </div>
       <button id="sample" class="sample" type="button"><svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 13 8l-7 4.5z"/></svg> Load Sample API Diff</button>
     </div>
@@ -58,6 +58,7 @@
       <label><input id="ignore-arrays" type="checkbox"><span>Ignore array order</span></label>
       <label class="mask"><input id="mask" type="checkbox"><span>Mask secrets</span></label>
     </div>
+    <div class="compare-status" id="save-status" role="status"></div>
     <div class="results">
       <section class="diff panel" id="diff" aria-labelledby="diff-heading">
         <div class="panel-head">

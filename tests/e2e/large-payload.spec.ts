@@ -7,6 +7,16 @@ test('compares 10,000 and 100,000 JSON lines locally with bounded DOM', async ({
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.addInitScript(() => {
+    const NativeWorker = window.Worker
+    window.Worker = class extends NativeWorker {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options)
+        const root = document.documentElement
+        root.dataset.workerCount = String(Number(root.dataset.workerCount ?? 0) + 1)
+      }
+    }
+  })
   await page.goto('/')
   await page.evaluate(() => document.fonts.ready.then(() => undefined))
   page.on('request', request => { if (/^https?:/.test(request.url())) requests.push(request.url()) })
@@ -53,6 +63,7 @@ test('compares 10,000 and 100,000 JSON lines locally with bounded DOM', async ({
     expect(await page.locator('.path-item').count()).toBeLessThan(40)
   }
 
+  await expect(page.locator('html')).toHaveAttribute('data-worker-count', '1')
   const first = page.locator('.path-item').first()
   await first.focus()
   await first.press('End')

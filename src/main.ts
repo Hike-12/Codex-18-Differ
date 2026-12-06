@@ -9,6 +9,7 @@ import { virtualList } from './virtual-list.ts'
 import { payloadEditor } from './editor.ts'
 import { parseInput, type Mode } from './parser.ts'
 import { sample } from './sample.ts'
+import { readWorkspace, saveWorkspace } from './workspace-storage.ts'
 
 type Side = keyof typeof sample
 const sides: Side[] = ['before', 'after']
@@ -44,6 +45,7 @@ function editor(side: Side) {
       cancelComparison()
       for (const { id } of copyActions) button(id).disabled = true
       raw[side] = value
+      scheduleSave()
       window.clearTimeout(pending)
       pending = window.setTimeout(update, 90)
     },
@@ -63,17 +65,27 @@ const collapse = input('collapse')
 const ignoreArrays = input('ignore-arrays')
 const mask = input('mask')
 const expanded = new Set<number>()
-const raw = { ...sample }
-let mode: Mode = 'auto'
+const saved = readWorkspace()
+const raw = saved ? { before: saved.before, after: saved.after } : { ...sample }
+let mode: Mode = saved?.mode ?? 'auto'
+if (saved) {
+  sort.checked = saved.sortKeys
+  collapse.checked = saved.collapse
+  ignoreArrays.checked = saved.ignoreArrayOrder
+  mask.checked = saved.mask
+  document.querySelector<HTMLInputElement>('input[name="mode"][value="' + mode + '"]')!.checked = true
+}
 const editors = { before: editor('before'), after: editor('after') }
 type DisplayComparison = Omit<Comparison, 'rows' | 'changes'> & {
   rows: Pick<DiffRow[], 'length' | 'at'>
   changes: Pick<Change[], 'length' | 'at'>
 }
-let comparison: DisplayComparison = prepareComparison(compareRequest())
+let comparison: DisplayComparison = prepareComparison({ ...compareRequest(), before: '', after: '' })
 let resultWorker: Worker | undefined
 let copyReply: ((value: string) => void) | undefined
 let comparisonWorker: Worker | undefined
+let generation = 0
+let saveTimer: number | undefined
 const backgroundThreshold = 128 * 1024
 let selected: number | undefined
 let pending: number | undefined
@@ -102,6 +114,26 @@ function compareRequest(format = false) {
   return { ...raw, mode, sortKeys: sort.checked, ignoreArrayOrder: ignoreArrays.checked, mask: mask.checked, format }
 }
 
+function flushSave() {
+  if (saveTimer === undefined) return
+  window.clearTimeout(saveTimer)
+  saveTimer = undefined
+  const ok = saveWorkspace({ ...raw, mode, sortKeys: sort.checked, collapse: collapse.checked,
+    ignoreArrayOrder: ignoreArrays.checked, mask: mask.checked })
+  element('save-status').textContent = ok ? '' : 'Browser storage could not save this workspace for refresh.'
+}
+
+function scheduleSave() {
+  window.clearTimeout(saveTimer)
+  saveTimer = window.setTimeout(() => {
+    // localStorage is synchronous. Let a pending comparison paint first.
+    if (pending !== undefined || comparisonWorker) scheduleSave()
+    else flushSave()
+  }, 800)
+}
+
+window.addEventListener('pagehide', flushSave)
+
 function resetCopy() {
   window.clearTimeout(copyFeedback)
   copyFeedback = undefined
@@ -122,14 +154,18 @@ function update(resetPosition = false, format = false) {
   window.clearTimeout(pending)
   pending = undefined
   cancelComparison()
-  resultWorker?.terminate()
+  const reusableWorker = resultWorker
+  const current = ++generation
   resultWorker = undefined
   const request = compareRequest(format)
   resetCopy()
 
   function show(result: DisplayComparison) {
     comparison = result
-    if (result.formatted) Object.assign(raw, result.formatted)
+    if (result.formatted) {
+      Object.assign(raw, result.formatted)
+      scheduleSave()
+    }
     selected = undefined
     expanded.clear()
     renderEditors()
@@ -145,11 +181,12 @@ function update(resetPosition = false, format = false) {
   }
 
   if (request.before.length + request.after.length < backgroundThreshold) {
+    reusableWorker?.terminate()
     show(prepareComparison(request))
     return
   }
 
-  const worker = new CompareWorker()
+  const worker = reusableWorker ?? new CompareWorker()
   comparisonWorker = worker
   if (mask.checked) renderEditors(true)
   element('compare-status').textContent = 'Comparing…'
@@ -170,15 +207,16 @@ function update(resetPosition = false, format = false) {
       const cached = pages[name].get(start)
       if (cached) return cached.items[index - start] as T
       const key = name + start
-      if (!requested.has(key)) {
+      if (resultWorker === worker && generation === current && !requested.has(key)) {
         requested.add(key)
-        worker.postMessage({ kind: 'page', list: name, start })
+        worker.postMessage({ kind: 'page', generation: current, list: name, start })
       }
       return undefined
     } }
   }
   worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
     const message = event.data
+    if (message.generation !== current) return
     if (message.kind === 'ready' && comparisonWorker === worker) {
       comparisonWorker = undefined
       resultWorker = worker
@@ -200,7 +238,7 @@ function update(resetPosition = false, format = false) {
     cancelComparison()
     element('compare-status').textContent = 'Comparison failed. Edit an input to retry.'
   }
-  worker.postMessage({ kind: 'compare', request })
+  worker.postMessage({ kind: 'compare', generation: current, request })
 }
 
 const labels = { empty: 'Empty', json: 'JSON', env: '.ENV', text: 'Text' }
@@ -415,20 +453,27 @@ for (const option of document.querySelectorAll<HTMLInputElement>('input[name="mo
     const value = option.value
     if (value === 'auto' || value === 'json' || value === 'env' || value === 'text') {
       mode = value
+      scheduleSave()
       update(true)
     }
   })
 }
 
-sort.addEventListener('change', () => update())
-ignoreArrays.addEventListener('change', () => update())
+for (const toggle of [sort, ignoreArrays]) {
+  toggle.addEventListener('change', () => {
+    scheduleSave()
+    update()
+  })
+}
 collapse.addEventListener('change', () => {
+  scheduleSave()
   if (pending !== undefined) update()
   expanded.clear()
   renderDiff()
   for (const side of sides) panes[side].scrollTop = 0
 })
 mask.addEventListener('change', () => {
+  scheduleSave()
   renderDiff()
   renderPaths()
   if (!mask.checked) renderEditors()
@@ -440,18 +485,22 @@ button('sample').addEventListener('click', () => {
   const auto = document.querySelector<HTMLInputElement>('input[name="mode"][value="auto"]')
   if (auto) auto.checked = true
   Object.assign(raw, sample)
+  scheduleSave()
   update(true)
 })
 button('swap').addEventListener('click', () => {
   const before = raw.before
   raw.before = raw.after
   raw.after = before
+  scheduleSave()
   update(true)
 })
 button('format').addEventListener('click', () => update(false, true))
 button('clear').addEventListener('click', () => {
   raw.before = ''
   raw.after = ''
+  scheduleSave()
+  flushSave()
   update(true)
   editors.before.view.focus()
 })
@@ -464,7 +513,7 @@ for (const { id, includeValues } of copyActions) {
     const worker = resultWorker
     const clipboard = worker ? new Promise<string>(resolve => {
       copyReply = resolve
-      worker.postMessage({ kind: 'copy', id: request, includeValues, mask: mask.checked })
+      worker.postMessage({ kind: 'copy', generation, id: request, includeValues, mask: mask.checked })
     }) : copyText(comparison.changes as Change[], comparison.stats, includeValues, mask.checked)
     if (request !== copyRequest) return
     let status = 'Copied'

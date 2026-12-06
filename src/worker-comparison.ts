@@ -180,8 +180,7 @@ function indexAlignedJson(left: Container, right: Container, request: CompareReq
   }
 }
 
-export function prepareWorkerComparison(request: CompareRequest): WorkerComparison {
-  const editors = prepareEditors(request)
+export function prepareWorkerComparison(request: CompareRequest, editors = prepareEditors(request)): WorkerComparison {
   const { before, after } = editors.inputs
   if (before.kind === 'json' && after.kind === 'json' &&
     (isObject(before.value) || Array.isArray(before.value)) && (isObject(after.value) || Array.isArray(after.value))) {

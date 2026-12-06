@@ -144,7 +144,12 @@ function align<T>(before: T[], after: T[], key: (value: T) => string, unique = f
   }
 
   if (a < leftEnd && b < rightEnd) {
-    const parts = unique ? undefined : diffArrays(left.slice(a, leftEnd), right.slice(b, rightEnd), { maxEditLength: 256 })
+    const maxEditLength = 256
+    // The length difference is a lower bound on insertions and removals.
+    const withinBudget = Math.abs((leftEnd - a) - (rightEnd - b)) <= maxEditLength
+    const parts = !unique && withinBudget
+      ? diffArrays(left.slice(a, leftEnd), right.slice(b, rightEnd), { maxEditLength })
+      : undefined
     if (parts) {
       let nextA = a
       let nextB = b

@@ -11,12 +11,12 @@ export interface CompareRequest {
   format: boolean
 }
 
-function prepareInput(raw: string, request: CompareRequest) {
-  const parsed = parseInput(raw, request.mode)
+function prepareInput(raw: string, request: CompareRequest, read: typeof parseInput) {
+  const parsed = read(raw, request.mode)
   if (request.format && parsed.kind === 'json') {
     const text = formatJson(parsed.value, { sortKeys: request.sortKeys })
     // Sorting changes the insertion order used by masked editors and copied object values.
-    if (request.sortKeys && text !== raw) return { text, parsed: parseInput(text, request.mode) }
+    if (request.sortKeys && text !== raw) return { text, parsed: read(text, request.mode) }
     return { text, parsed }
   }
   return { text: request.format && parsed.kind === 'env' ? parsed.formatted : raw, parsed }
@@ -32,9 +32,9 @@ function maskedInput(value: string, parsed: Parsed) {
   return value.replace(/[^\n]+/g, '***')
 }
 
-export function prepareEditors(request: CompareRequest) {
-  const left = prepareInput(request.before, request)
-  const right = request.before === request.after ? left : prepareInput(request.after, request)
+export function prepareEditors(request: CompareRequest, read = parseInput) {
+  const left = prepareInput(request.before, request, read)
+  const right = request.before === request.after ? left : prepareInput(request.after, request, read)
   const before = left.text
   const after = right.text
   const maskedBefore = request.mask ? maskedInput(before, left.parsed) : undefined
@@ -88,11 +88,11 @@ export type Comparison = ReturnType<typeof prepareComparison>
 export const pageSize = 256
 export type ListName = 'rows' | 'changes'
 export type Page = { list: ListName; start: number; items: Comparison['rows'] | Comparison['changes'] }
-export type WorkerRequest = { kind: 'compare'; request: CompareRequest } |
-  { kind: 'page'; list: ListName; start: number } |
-  { kind: 'copy'; id: number; includeValues: boolean; mask: boolean }
-export type WorkerResponse = { kind: 'ready'; metadata: Omit<Comparison, ListName>; rows: number; changes: number; initial: Page[] } |
-  { kind: 'page'; page: Page } | { kind: 'copy'; id: number; text: string }
+export type WorkerRequest = { kind: 'compare'; generation: number; request: CompareRequest } |
+  { kind: 'page'; generation: number; list: ListName; start: number } |
+  { kind: 'copy'; generation: number; id: number; includeValues: boolean; mask: boolean }
+export type WorkerResponse = { kind: 'ready'; generation: number; metadata: Omit<Comparison, ListName>; rows: number; changes: number; initial: Page[] } |
+  { kind: 'page'; generation: number; page: Page } | { kind: 'copy'; generation: number; id: number; text: string }
 
 export function copyText(changes: Iterable<Comparison['changes'][number]>, stats: Comparison['stats'], includeValues: boolean, mask: boolean) {
   if (!includeValues) {
