@@ -107,34 +107,82 @@ function buildTree(value: JsonValue, options: TreeOptions, nextId: () => number)
   return build(value, '$')
 }
 
-function align<T>(before: T[], after: T[], equals: (a: T, b: T) => boolean): [Slot<T>, Slot<T>][] {
+function align<T>(before: T[], after: T[], key: (value: T) => string, unique = false): [Slot<T>, Slot<T>][] {
+  const left = before.map(key)
+  const right = after.map(key)
   const pairs: [Slot<T>, Slot<T>][] = []
-  let removed: T[] = []
-  let added: T[] = []
+  let a = 0
+  let b = 0
 
-  function flush() {
-    for (let i = 0; i < Math.max(removed.length, added.length); i++) {
-      pairs.push([removed[i], added[i]])
+  function gap(leftEnd: number, rightEnd: number) {
+    while (a < leftEnd || b < rightEnd) {
+      pairs.push([a < leftEnd ? before[a++] : undefined, b < rightEnd ? after[b++] : undefined])
     }
-    removed = []
-    added = []
   }
 
-  let beforeIndex = 0
-  let afterIndex = 0
-  for (const part of diffArrays(before, after, { comparator: equals })) {
-    if (part.removed) {
-      removed = before.slice(beforeIndex, beforeIndex + part.count)
-      beforeIndex += part.count
-    } else if (part.added) {
-      added = after.slice(afterIndex, afterIndex + part.count)
-      afterIndex += part.count
+  while (a < left.length && b < right.length && left[a] === right[b]) {
+    pairs.push([before[a++], after[b++]])
+  }
+  let leftEnd = left.length
+  let rightEnd = right.length
+  while (leftEnd > a && rightEnd > b && left[leftEnd - 1] === right[rightEnd - 1]) {
+    leftEnd--
+    rightEnd--
+  }
+
+  if (a < leftEnd && b < rightEnd) {
+    const parts = unique ? undefined : diffArrays(left.slice(a, leftEnd), right.slice(b, rightEnd), { maxEditLength: 256 })
+    if (parts) {
+      let nextA = a
+      let nextB = b
+      for (const part of parts) {
+        if (part.removed) nextA += part.count
+        else if (part.added) nextB += part.count
+        else {
+          gap(nextA, nextB)
+          for (let i = 0; i < part.count; i++) pairs.push([before[a++], after[b++]])
+          nextA = a
+          nextB = b
+        }
+      }
     } else {
-      flush()
-      for (let i = 0; i < part.count; i++) pairs.push([before[beforeIndex++], after[afterIndex++]])
+      const indexes = (items: string[], start: number, end: number) => {
+        const positions = new Map<string, number>()
+        for (let i = start; i < end; i++) {
+          positions.set(items[i], positions.has(items[i]) ? -1 : i)
+        }
+        return positions
+      }
+      const positions = indexes(right, b, rightEnd)
+      const leftPositions = unique ? undefined : indexes(left, a, leftEnd)
+      const anchors: { left: number; right: number; previous: number }[] = []
+      const tails: number[] = []
+      // Unique, in-order matches split high-churn sequences without a quadratic search.
+      for (let i = a; i < leftEnd; i++) {
+        const match = positions.get(left[i])
+        if (match === undefined || match < 0 || leftPositions?.get(left[i]) === -1) continue
+        let low = 0
+        let high = tails.length
+        while (low < high) {
+          const mid = (low + high) >>> 1
+          if (anchors[tails[mid]].right < match) low = mid + 1
+          else high = mid
+        }
+        const previous = low > 0 ? tails[low - 1] : -1
+        tails[low] = anchors.length
+        anchors.push({ left: i, right: match, previous })
+      }
+      const ordered = []
+      for (let index = tails.at(-1) ?? -1; index >= 0; index = anchors[index].previous) ordered.push(anchors[index])
+      for (let i = ordered.length - 1; i >= 0; i--) {
+        const anchor = ordered[i]
+        gap(anchor.left, anchor.right)
+        pairs.push([before[a++], after[b++]])
+      }
     }
   }
-  flush()
+  gap(leftEnd, rightEnd)
+  while (a < left.length) pairs.push([before[a++], after[b++]])
   return pairs
 }
 
@@ -143,11 +191,8 @@ function compareTrees(before: Slot<JsonNode>, after: Slot<JsonNode>, options: Tr
   if (before && after) {
     after.id = before.id
     if (Array.isArray(before.value) && Array.isArray(after.value)) {
-      const tokens = new Map([...before.children, ...after.children].map(node => [
-        node, fingerprint(node.value, options.ignoreArrayOrder ?? false),
-      ]))
       for (const [left, right] of align(before.children, after.children,
-        (a, b) => tokens.get(a) === tokens.get(b))) {
+        node => fingerprint(node.value, options.ignoreArrayOrder ?? false))) {
         compareTrees(left, right, options, changes)
       }
       return
@@ -220,7 +265,7 @@ function rowKind(before: Slot<Cell>, after: Slot<Cell>): RowKind {
 }
 
 function alignCells(before: Cell[], after: Cell[]): DiffRow[] {
-  return align(before, after, (a, b) => a.identity === b.identity)
+  return align(before, after, cell => cell.identity, true)
     .map(([left, right]) => ({ kind: rowKind(left, right), before: left, after: right }))
 }
 
@@ -254,7 +299,7 @@ function compareText(before: string, after: string, changes: Change[]): DiffRow[
   const lines = (value: string) => value === '' ? [] : value.replace(/\r\n?/g, '\n').split('\n')
   let leftLine = 0
   let rightLine = 0
-  return align(lines(before), lines(after), (a, b) => a === b).map(([a, b]) => {
+  return align(lines(before), lines(after), value => value).map(([a, b]) => {
     const kind = a === undefined ? 'added' : b === undefined ? 'removed' : a === b ? 'same' : 'modified'
     const beforePath = a === undefined ? undefined : 'Line ' + ++leftLine
     const afterPath = b === undefined ? undefined : 'Line ' + ++rightLine

@@ -1,0 +1,65 @@
+import { expect, test } from '@playwright/test'
+
+test('compares 10,000 and 100,000 JSON lines locally with bounded DOM', async ({ page, context }, testInfo) => {
+  test.skip(testInfo.project.name === 'mobile', 'Large payload benchmark runs on desktop.')
+  test.setTimeout(60_000)
+  const errors: string[] = []
+  const requests: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+  await page.goto('/')
+  await page.evaluate(() => document.fonts.ready.then(() => undefined))
+  page.on('request', request => { if (/^https?:/.test(request.url())) requests.push(request.url()) })
+  await context.setOffline(true)
+  await page.evaluate(() => {
+    new PerformanceObserver(list => {
+      for (const entry of list.getEntries()) performance.measure('ui-task', { start: entry.startTime, duration: entry.duration })
+    }).observe({ type: 'longtask' })
+  })
+
+  const stats = page.locator('#stats')
+  for (const size of [10_000, 100_000]) {
+    for (const name of ['Before', 'After']) {
+      await page.getByRole('textbox', { name, exact: true }).press('Control+a')
+    }
+    const { started, pasteTime } = await page.evaluate(count => {
+      const make = (modified: boolean) =>
+        '{\n' + Array.from({ length: count }, (_, index) => '  "field' + index + '": ' + (modified ? -1 : index)).join(',\n') + '\n}'
+      const before = make(false)
+      const after = make(true)
+      const start = performance.now()
+      for (const [id, value] of [['before', before], ['after', after]]) {
+        const editor = document.querySelector<HTMLElement>('#' + id + ' .cm-content')
+        if (!editor) throw new Error('Missing editor')
+        editor.focus()
+        const clipboardData = new DataTransfer()
+        clipboardData.setData('text/plain', value)
+        editor.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }))
+      }
+      return { started: start, pasteTime: Math.round(performance.now() - start) }
+    }, size)
+    if (size === 100_000) {
+      await expect(page.locator('#compare-status')).toHaveText('Comparing…')
+      await page.getByLabel('Show only changes').check()
+    }
+    await expect(stats).toContainText('~' + size + ' modified', { timeout: 20_000 })
+    const elapsed = await page.evaluate(start => performance.now() - start, started)
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    const longestTask = await page.evaluate(start => Math.max(0, ...performance.getEntriesByName('ui-task')
+      .filter(entry => entry.startTime >= start).map(entry => entry.duration)), started)
+    console.info(size + ' JSON fields compared and displayed in ' + Math.round(elapsed) + ' ms, paste '+ pasteTime + ' ms, longest UI task ' + longestTask + ' ms')
+    expect(await page.locator('.diff-line').count()).toBeLessThan(100)
+    expect(await page.locator('.cm-line').count()).toBeLessThan(150)
+    expect(await page.locator('.path-item').count()).toBeLessThan(40)
+  }
+
+  const first = page.locator('.path-item').first()
+  await first.focus()
+  await first.press('End')
+  const last = page.locator('.path-item:focus')
+  await expect(last).toContainText('field99999')
+  await last.press('Enter')
+  await expect(page.getByLabel('After diff', { exact: true }).locator('.chosen')).toContainText('"field99999": -1')
+  expect(requests).toEqual([])
+  expect(errors).toEqual([])
+})

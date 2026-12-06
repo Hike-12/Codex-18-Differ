@@ -34,7 +34,7 @@ function isJson(value: unknown): value is JsonValue {
 function readJson(source: string): JsonValue {
   try {
     const result = parse(source, null, {
-      parseNumber: text => isSafeNumber(text) ? Number(text) : new LosslessNumber(text),
+      parseNumber: text => (/^-?\d{1,15}$/.test(text) || isSafeNumber(text)) ? Number(text) : new LosslessNumber(text),
       onDuplicateKey: ({ newValue }) => newValue,
     })
     if (isJson(result)) return result

@@ -2,8 +2,12 @@ import '@fontsource-variable/bricolage-grotesque/wght.css'
 import '@fontsource/ibm-plex-mono/latin-400.css'
 import '@fontsource/ibm-plex-mono/latin-500.css'
 import './style.css'
-import { compareInputs, formatJson, type DiffRow } from './diff.ts'
-import { parseInput, type Mode, type Parsed } from './parser.ts'
+import { formatJson, type DiffRow } from './diff.ts'
+import { prepareComparison, type CompareMessage, type Comparison } from './comparison.ts'
+import CompareWorker from './compare-worker.ts?worker&inline'
+import { virtualList } from './virtual-list.ts'
+import { payloadEditor } from './editor.ts'
+import { parseInput, type Mode } from './parser.ts'
 import { sample } from './sample.ts'
 
 type Side = keyof typeof sample
@@ -28,13 +32,30 @@ function button(id: string): HTMLButtonElement {
   return node
 }
 
-function editor(id: Side) {
-  const textarea = element(id)
-  if (!(textarea instanceof HTMLTextAreaElement)) throw new Error('Missing editor ' + id)
-  return { textarea, lineCount: 1, meta: element(id + '-meta'), gutter: element(id + '-gutter'), warning: element(id + '-warning') }
+function editor(side: Side) {
+  const warning = element(side + '-warning')
+  const view = payloadEditor({
+    parent: element(side),
+    label: element(side + '-label'),
+    warning,
+    hint: side === 'before' ? 'Paste your original payload' : 'Paste your updated payload',
+    initialValue: raw[side],
+    onInput(value) {
+      cancelComparison()
+      for (const { id } of copyActions) button(id).disabled = true
+      raw[side] = value
+      window.clearTimeout(pending)
+      pending = window.setTimeout(update, 90)
+    },
+    normalizePaste(value) {
+      if (value.length >= backgroundThreshold) return value
+      const parsed = parseInput(value, mode)
+      return parsed.kind === 'json' ? formatJson(parsed.value) : value
+    },
+  })
+  return { view, warning, meta: element(side + '-meta') }
 }
 
-const editors = { before: editor('before'), after: editor('after') }
 const panes = { before: element('before-diff'), after: element('after-diff') }
 const pathList = element('path-list')
 const sort = input('sort')
@@ -44,7 +65,10 @@ const mask = input('mask')
 const expanded = new Set<number>()
 const raw = { ...sample }
 let mode: Mode = 'auto'
-let comparison = calculate()
+const editors = { before: editor('before'), after: editor('after') }
+let comparison = prepareComparison(compareRequest())
+let comparisonWorker: Worker | undefined
+const backgroundThreshold = 128 * 1024
 let selected: number | undefined
 let pending: number | undefined
 let copyRequest = 0
@@ -53,7 +77,13 @@ const copyActions = [
   { id: 'copy-diff', label: 'Copy Full Diff', includeValues: true },
   { id: 'copy', label: 'Copy Changed Paths', includeValues: false },
 ]
-let jumpRows = new Map<number, number>()
+let visibleRows: number[] | undefined
+const folds = new Map<number, number>()
+const diffLists = {
+  before: virtualList(panes.before, 24, index => diffDisplayLine('before', index)),
+  after: virtualList(panes.after, 24, index => diffDisplayLine('after', index)),
+}
+const paths = virtualList(pathList, 52, pathItem)
 
 function create<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag)
@@ -62,8 +92,8 @@ function create<K extends keyof HTMLElementTagNameMap>(tag: K, className: string
   return node
 }
 
-function calculate() {
-  return compareInputs({ ...raw, mode, sortKeys: sort.checked, ignoreArrayOrder: ignoreArrays.checked })
+function compareRequest(format = false) {
+  return { ...raw, mode, sortKeys: sort.checked, ignoreArrayOrder: ignoreArrays.checked, mask: mask.checked, format }
 }
 
 function resetCopy() {
@@ -74,61 +104,83 @@ function resetCopy() {
   element('copy-status').textContent = ''
 }
 
-function update(resetPosition = false) {
+function cancelComparison() {
+  comparisonWorker?.terminate()
+  comparisonWorker = undefined
+  element('compare-status').textContent = ''
+}
+
+function update(resetPosition = false, format = false) {
   window.clearTimeout(pending)
   pending = undefined
-  comparison = calculate()
-  selected = undefined
-  expanded.clear()
+  cancelComparison()
+  const request = compareRequest(format)
   resetCopy()
-  renderEditors()
-  renderDiff()
-  renderPaths()
-  if (resetPosition) {
-    for (const side of sides) {
-      panes[side].scrollTo(0, 0)
-      editors[side].textarea.scrollTo(0, 0)
+
+  function show(result: Comparison) {
+    comparison = result
+    if (result.formatted) Object.assign(raw, result.formatted)
+    selected = undefined
+    expanded.clear()
+    renderEditors()
+    renderDiff()
+    renderPaths()
+    if (resetPosition) {
+      for (const side of sides) {
+        panes[side].scrollTo(0, 0)
+        editors[side].view.resetScroll()
+      }
+      pathList.scrollTop = 0
     }
-    pathList.scrollTop = 0
   }
-}
 
-function maskedInput(value: string, parsed: Parsed): string {
-  if (parsed.kind === 'json') return formatJson(parsed.value, { mask: true })
-  if (parsed.kind === 'env') return [...parsed.value.keys()].map(key => key + '=***').join('\n')
-  return value.split('\n').map(line => line ? '***' : '').join('\n')
-}
-
-function renderGutter(side: Side) {
-  const { textarea, gutter, lineCount } = editors[side]
-  const parsed = comparison.inputs[side]
-  const start = Math.floor(textarea.scrollTop / 20)
-  const end = Math.min(lineCount, start + Math.ceil(textarea.clientHeight / 20) + 1)
-  const fragment = document.createDocumentFragment()
-  for (let i = start + 1; i <= end; i++) {
-    fragment.append(create('span', parsed.kind === 'error' && parsed.line === i && !mask.checked ? 'invalid' : '', String(i)))
+  if (request.before.length + request.after.length < backgroundThreshold) {
+    show(prepareComparison(request))
+    return
   }
-  gutter.style.marginTop = -(textarea.scrollTop % 20) + 'px'
-  gutter.replaceChildren(fragment)
+
+  const worker = new CompareWorker()
+  comparisonWorker = worker
+  if (mask.checked) renderEditors(true)
+  element('compare-status').textContent = 'Comparing…'
+  for (const { id } of copyActions) button(id).disabled = true
+  button('format').disabled = true
+  let received: Comparison | undefined
+  worker.onmessage = (event: MessageEvent<CompareMessage>) => {
+    if (comparisonWorker !== worker) return
+    const message = event.data
+    if (message.kind === 'start') received = message.result
+    else if (received) {
+      if (message.kind === 'rows') received.rows.push(...message.rows)
+      else if (message.kind === 'changes') received.changes.push(...message.changes)
+      else {
+        cancelComparison()
+        show(received)
+      }
+    }
+  }
+  worker.onerror = event => {
+    if (comparisonWorker !== worker) return
+    event.preventDefault()
+    cancelComparison()
+    element('compare-status').textContent = 'Comparison failed. Edit an input to retry.'
+  }
+  worker.postMessage(request)
 }
 
 const labels = { empty: 'Empty', json: 'JSON', env: '.ENV', text: 'Text' }
 
-function renderEditors() {
+function renderEditors(waiting = false) {
   for (const side of sides) {
-    const { textarea, meta, warning } = editors[side]
+    const { view, meta, warning } = editors[side]
     const parsed = comparison.inputs[side]
-    const value = mask.checked ? maskedInput(raw[side], parsed) : raw[side]
-    if (textarea.value !== value) textarea.value = value
-    textarea.readOnly = mask.checked
-    const lines = value ? value.split('\n').length : 0
-    editors[side].lineCount = Math.max(1, lines)
+    const value = mask.checked ? (waiting ? '' : comparison.masked?.[side] ?? '') : raw[side]
+    view.set(value, mask.checked, parsed.kind === 'error')
+    const lines = view.lineCount
     const format = parsed.kind === 'error' ? labels[parsed.format] : labels[parsed.kind]
     meta.textContent = format + ' · ' + lines + (lines === 1 ? ' line' : ' lines')
     warning.hidden = parsed.kind !== 'error'
-    textarea.setAttribute('aria-invalid', String(parsed.kind === 'error'))
     warning.textContent = parsed.kind === 'error' ? 'Line ' + parsed.line + ' · ' + parsed.message : ''
-    renderGutter(side)
   }
   button('format').disabled = !sides.some(side => {
     const { kind } = comparison.inputs[side]
@@ -169,52 +221,73 @@ function diffLine(row: DiffRow, side: Side, index: number) {
   const code = create('code', 'line-code')
   if (cell) {
     const text = mask.checked ? cell.masked : cell.text
-    if (comparison.format === 'json') highlight(text, code)
+    if (comparison.format === 'json' && text.length < 4_096) highlight(text, code)
     else code.textContent = text
   }
   line.append(number, marker, code)
   return line
 }
 
+function diffDisplayLine(side: Side, index: number) {
+  const row = visibleRows?.[index] ?? index
+  if (row >= 0) return diffLine(comparison.rows[row], side, row)
+  const start = ~row
+  const count = (folds.get(start) ?? start + 1) - start
+  const fold = create('button', 'fold', expanded.has(start) ? '⌃  Hide ' + count + ' unchanged'
+    : '⋯  ' + count + ' unchanged ' + (count === 1 ? 'line' : 'lines'))
+  fold.type = 'button'
+  fold.dataset.fold = String(start)
+  fold.setAttribute('aria-expanded', String(expanded.has(start)))
+  return fold
+}
+
 function renderDiff() {
-  const fragments = { before: document.createDocumentFragment(), after: document.createDocumentFragment() }
-  const { rows, stats } = comparison
-  jumpRows = new Map()
-  for (let index = 0; index < rows.length; index++) {
-    const row = rows[index]
-    if (collapse.checked && row.kind === 'same') {
-      let end = index + 1
-      while (rows[end]?.kind === 'same') end++
-      const count = end - index
-      for (const side of sides) {
-        const fold = create('button', 'fold', expanded.has(index) ? '⌃  Hide ' + count + ' unchanged'
-          : '⋯  ' + count + ' unchanged ' + (count === 1 ? 'line' : 'lines'))
-        fold.type = 'button'
-        fold.dataset.fold = String(index)
-        fold.setAttribute('aria-expanded', String(expanded.has(index)))
-        fragments[side].append(fold)
-      }
-      if (expanded.has(index)) {
-        for (let i = index; i < end; i++) {
-          for (const side of sides) fragments[side].append(diffLine(rows[i], side, i))
-        }
-      }
-      index = end - 1
-    } else {
-      for (const side of sides) {
-        for (const id of row[side]?.changes ?? []) if (!jumpRows.has(id)) jumpRows.set(id, index)
-        fragments[side].append(diffLine(row, side, index))
-      }
+  const { rows, stats, widths, unchanged } = comparison
+  folds.clear()
+  visibleRows = undefined
+  if (collapse.checked) {
+    visibleRows = []
+    let index = 0
+    for (const [start, end] of unchanged) {
+      while (index < start) visibleRows.push(index++)
+      folds.set(start, end)
+      visibleRows.push(~start)
+      if (expanded.has(start)) while (index < end) visibleRows.push(index++)
+      index = end
     }
+    while (index < rows.length) visibleRows.push(index++)
   }
-  for (const side of sides) panes[side].replaceChildren(fragments[side])
+
   const invalid = sides.some(side => comparison.inputs[side].kind === 'error')
   const message = element('diff-message')
   message.hidden = rows.length > 0
   message.textContent = invalid ? 'Fix the input warning to compare payloads.' : 'Paste a payload to see the diff.'
+  const columns = mask.checked ? { before: widths.maskedBefore, after: widths.maskedAfter } : widths
+  for (const side of sides) {
+    diffLists[side].show(visibleRows?.length ?? rows.length, 'calc(64px + ' + columns[side] + 'ch)')
+  }
   element('added').textContent = '+' + stats.added + ' added'
   element('removed').textContent = '−' + stats.removed + ' removed'
   element('modified').textContent = '~' + stats.modified + ' modified'
+}
+
+function pathItem(index: number) {
+  const change = comparison.changes[index]
+  const path = create('button', 'path-item ' + change.kind)
+  path.type = 'button'
+  path.dataset.change = String(index)
+  path.setAttribute('aria-pressed', String(selected === index))
+  path.title = change.beforePath && change.afterPath && change.beforePath !== change.afterPath
+    ? 'Before ' + change.beforePath + ' → After ' + change.afterPath : change.path
+  const mark = create('span', 'path-marker', markers[change.kind])
+  mark.setAttribute('aria-hidden', 'true')
+  const address = create('span', 'path-address', change.path)
+  const value = (text: string | undefined) => text === undefined ? '∅' : mask.checked ? '***' : text || '""'
+  const detail = create('span', 'path-detail', value(change.before) + ' → ' + value(change.after))
+  const arrow = create('span', 'path-arrow', '↗')
+  arrow.setAttribute('aria-hidden', 'true')
+  path.append(mark, address, detail, arrow)
+  return path
 }
 
 function renderPaths() {
@@ -222,48 +295,24 @@ function renderPaths() {
   const title = format === 'env' ? 'Changed keys' : format === 'text' ? 'Changed lines' : 'Changed paths'
   element('paths-heading').textContent = title
   element('paths-count').textContent = String(changes.length)
-  for (const { id } of copyActions) button(id).disabled = changes.length === 0
-  const fragment = document.createDocumentFragment()
-  changes.forEach((change, index) => {
-    const path = create('button', 'path-item ' + change.kind)
-    path.type = 'button'
-    path.dataset.change = String(index)
-    path.setAttribute('aria-pressed', String(selected === index))
-    path.title = change.beforePath && change.afterPath && change.beforePath !== change.afterPath
-      ? 'Before ' + change.beforePath + ' → After ' + change.afterPath : change.path
-    const mark = create('span', 'path-marker', markers[change.kind])
-    mark.setAttribute('aria-hidden', 'true')
-    const address = create('span', 'path-address', change.path)
-    const value = (text: string | undefined) => text === undefined ? '∅' : mask.checked ? '***' : text || '""'
-    const detail = create('span', 'path-detail', value(change.before) + ' → ' + value(change.after))
-    const arrow = create('span', 'path-arrow', '↗')
-    arrow.setAttribute('aria-hidden', 'true')
-    path.append(mark, address, detail, arrow)
-    fragment.append(path)
-  })
-  if (!changes.length) {
+  for (const { id } of copyActions) button(id).disabled = changes.length === 0 || comparisonWorker !== undefined
+  if (changes.length) paths.show(changes.length)
+  else {
     const order = rows.some(row => row.kind !== 'same')
     const message = order ? 'Only key order changed.' : rows.length ? 'No changes found.' : 'Changes appear here when you compare payloads.'
-    fragment.append(create('p', 'path-empty', message))
+    paths.clear(create('p', 'path-empty', message))
   }
-  pathList.replaceChildren(fragment)
 }
 
 function jumpTo(index: number) {
-  const row = jumpRows.get(index)
-  if (row === undefined) return
+  const row = comparison.jumpRows[index]
+  if (row === undefined || row < 0) return
   selected = index
   for (const item of pathList.querySelectorAll<HTMLButtonElement>('.path-item')) {
     item.setAttribute('aria-pressed', String(item.dataset.change === String(index)))
   }
-  for (const side of sides) {
-    const pane = panes[side]
-    pane.querySelectorAll('.chosen').forEach(node => node.classList.remove('chosen'))
-    const target = pane.querySelector<HTMLElement>('[data-row="' + row + '"]')
-    if (!target) continue
-    target.classList.add('chosen')
-    pane.scrollTop = target.offsetTop - Math.max(0, (pane.clientHeight - target.offsetHeight) / 2)
-  }
+  const position = visibleRows?.indexOf(row) ?? row
+  for (const side of sides) diffLists[side].reveal(position, true)
   const side = comparison.changes[index].kind === 'removed' ? 'before' : 'after'
   const pane = panes[side]
   const bounds = pane.getBoundingClientRect()
@@ -280,6 +329,20 @@ function eventButton(event: Event, selector: string): HTMLButtonElement | null {
 pathList.addEventListener('click', event => {
   const path = eventButton(event, '[data-change]')
   if (path) jumpTo(Number(path.dataset.change))
+})
+
+pathList.addEventListener('keydown', event => {
+  const path = eventButton(event, '[data-change]')
+  if (!path) return
+  const index = Number(path.dataset.change)
+  const last = comparison.changes.length - 1
+  const next = event.key === 'ArrowDown' ? Math.min(index + 1, last)
+    : event.key === 'ArrowUp' ? Math.max(index - 1, 0)
+    : event.key === 'Home' ? 0 : event.key === 'End' ? last : undefined
+  if (next === undefined) return
+  event.preventDefault()
+  paths.reveal(next)
+  pathList.querySelector<HTMLElement>('[data-change="' + next + '"]')?.focus({ preventScroll: true })
 })
 
 const scrollTargets = new Map<HTMLElement, { top: number; left: number }>()
@@ -306,31 +369,7 @@ for (const side of sides) {
     pane.querySelector<HTMLButtonElement>('[data-fold="' + index + '"]')?.focus({ preventScroll: true })
   })
 
-  const { textarea } = editors[side]
-  textarea.addEventListener('scroll', () => renderGutter(side))
-  textarea.addEventListener('input', () => {
-    if (mask.checked) return
-    raw[side] = textarea.value
-    editors[side].lineCount = textarea.value.split('\n').length
-    renderGutter(side)
-    window.clearTimeout(pending)
-    pending = window.setTimeout(update, 90)
-  })
-  textarea.addEventListener('paste', event => {
-    if (mask.checked || textarea.selectionStart !== 0 || textarea.selectionEnd !== textarea.value.length) return
-    const pasted = event.clipboardData?.getData('text/plain')
-    if (!pasted) return
-    const parsed = parseInput(pasted, mode)
-    if (parsed.kind !== 'json') return
-    event.preventDefault()
-    const normalized = formatJson(parsed.value)
-    textarea.setRangeText(normalized, 0, textarea.value.length, 'end')
-    raw[side] = normalized
-    update()
-  })
 }
-
-new ResizeObserver(() => sides.forEach(renderGutter)).observe(editors.before.textarea)
 
 for (const option of document.querySelectorAll<HTMLInputElement>('input[name="mode"]')) {
   option.addEventListener('change', () => {
@@ -351,13 +390,10 @@ collapse.addEventListener('change', () => {
   for (const side of sides) panes[side].scrollTop = 0
 })
 mask.addEventListener('change', () => {
-  resetCopy()
-  if (pending !== undefined) update()
-  else {
-    renderEditors()
-    renderDiff()
-    renderPaths()
-  }
+  renderDiff()
+  renderPaths()
+  if (!mask.checked) renderEditors()
+  update()
 })
 
 button('sample').addEventListener('click', () => {
@@ -373,19 +409,12 @@ button('swap').addEventListener('click', () => {
   raw.after = before
   update(true)
 })
-button('format').addEventListener('click', () => {
-  for (const side of sides) {
-    const parsed = parseInput(raw[side], mode)
-    if (parsed.kind === 'json') raw[side] = formatJson(parsed.value, { sortKeys: sort.checked })
-    if (parsed.kind === 'env') raw[side] = parsed.formatted
-  }
-  update()
-})
+button('format').addEventListener('click', () => update(false, true))
 button('clear').addEventListener('click', () => {
   raw.before = ''
   raw.after = ''
   update(true)
-  editors.before.textarea.focus()
+  editors.before.view.focus()
 })
 function fullDiffText() {
   const { changes, stats } = comparison
@@ -408,7 +437,7 @@ function fullDiffText() {
 for (const { id, includeValues } of copyActions) {
   button(id).addEventListener('click', async () => {
     if (pending !== undefined) update()
-    if (!comparison.changes.length) return
+    if (comparisonWorker || !comparison.changes.length) return
     resetCopy()
     const request = copyRequest
     const clipboard = includeValues

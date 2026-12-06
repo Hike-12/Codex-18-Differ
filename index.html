@@ -36,24 +36,18 @@
       <div class="editors">
         <div class="editor">
           <div class="editor-head">
-            <label for="before"><i aria-hidden="true"></i> Before</label>
+            <label id="before-label"><i aria-hidden="true"></i> Before</label>
             <span id="before-meta"></span>
           </div>
-          <div class="editor-body">
-            <div id="before-gutter" class="editor-gutter" aria-hidden="true"></div>
-            <textarea id="before" aria-describedby="before-warning" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" placeholder="Paste your original payload"></textarea>
-          </div>
+          <div class="editor-body" id="before"></div>
           <div class="warning" id="before-warning" role="status" hidden></div>
         </div>
         <div class="editor after">
           <div class="editor-head">
-            <label for="after"><i aria-hidden="true"></i> After</label>
+            <label id="after-label"><i aria-hidden="true"></i> After</label>
             <span id="after-meta"></span>
           </div>
-          <div class="editor-body">
-            <div id="after-gutter" class="editor-gutter" aria-hidden="true"></div>
-            <textarea id="after" aria-describedby="after-warning" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" placeholder="Paste your updated payload"></textarea>
-          </div>
+          <div class="editor-body" id="after"></div>
           <div class="warning" id="after-warning" role="status" hidden></div>
         </div>
       </div>
@@ -68,6 +62,7 @@
       <section class="diff panel" id="diff" aria-labelledby="diff-heading">
         <div class="panel-head">
           <h2 id="diff-heading">Side-by-side diff</h2>
+          <span class="compare-status" id="compare-status" role="status"></span>
           <div class="stats" id="stats" aria-live="polite">
             <span class="added" id="added"></span>
             <span class="removed" id="removed"></span>

@@ -58,3 +58,12 @@ test('compares large integer IDs without rounding', () => {
   assert.equal(result.changes[0].before, '9223372036854775806')
   assert.equal(result.changes[0].after, '9223372036854775807')
 })
+
+test('keeps exact values and matching anchors in large high-churn arrays', () => {
+  const before = Array.from({ length: 4_001 }, (_, index) => index)
+  const after = before.map(index => index === 2_000 ? index : -index - 1)
+  const result = compareInputs({ before: JSON.stringify(before), after: JSON.stringify(after) })
+  assert.deepEqual(result.stats, { added: 0, removed: 0, modified: 4_000 })
+  assert.ok(!result.changes.some(change => change.path === '$[2000]'))
+  assert.equal(result.changes.at(-1)?.after, '-4001')
+})
