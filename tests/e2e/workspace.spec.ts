@@ -19,6 +19,8 @@ test('compares payloads locally through the workspace', async ({ page, context }
   const beforePane = page.getByLabel('Before diff', { exact: true })
   const afterPane = page.getByLabel('After diff', { exact: true })
   const stats = page.locator('#stats')
+  const diffPanel = page.getByRole('region', { name: 'Side-by-side diff' })
+  const pathsPanel = page.getByRole('region', { name: 'Changed paths' })
   await expect(page.getByText('LOCAL ONLY · ZERO NETWORK')).toBeVisible()
   await expect(stats).toContainText('+2 added')
   await expect(stats).toContainText('−1 removed')
@@ -35,6 +37,7 @@ test('compares payloads locally through the workspace', async ({ page, context }
   } else {
     expect(afterBox!.x).toBeGreaterThan(beforeBox!.x + beforeBox!.width)
     expect(afterBox!.y).toBe(beforeBox!.y)
+    expect((await pathsPanel.boundingBox())?.height).toBe((await diffPanel.boundingBox())?.height)
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(testInfo.project.use.viewport?.width)
   await page.screenshot({ path: testInfo.outputPath('workspace.png'), fullPage: true })
@@ -56,12 +59,6 @@ test('compares payloads locally through the workspace', async ({ page, context }
   expect(report).toContain('$.data.pricing.billingCycle\n  Before: (missing)\n  After: "monthly"')
   expect(report).toContain('$.data.pricing.legacyRate\n  Before: 0.15\n  After: (missing)')
 
-  const scrolled = await beforePane.evaluate(node => {
-    node.scrollTop = (node.scrollHeight - node.clientHeight) / 2
-    return node.scrollTop
-  })
-  expect(scrolled).toBeGreaterThan(0)
-  await expect.poll(() => afterPane.evaluate(node => node.scrollTop)).toBe(scrolled)
   await page.getByLabel('Show only changes').check()
   const fold = beforePane.getByRole('button', { name: /unchanged line/ }).first()
   await fold.click()
@@ -140,6 +137,21 @@ test('compares payloads locally through the workspace', async ({ page, context }
   await page.getByLabel('Show only changes').uncheck()
   await page.getByRole('button', { name: /field477/ }).click()
   await expect.poll(() => afterPane.evaluate(node => node.scrollTop)).toBeGreaterThan(9_000)
+  const scrolled = await beforePane.evaluate(node => {
+    node.scrollTop = (node.scrollHeight - node.clientHeight) / 2
+    return node.scrollTop
+  })
+  expect(scrolled).toBeGreaterThan(0)
+  await expect.poll(() => afterPane.evaluate(node => node.scrollTop)).toBe(scrolled)
+  if (testInfo.project.name === 'desktop') {
+    const height = (await diffPanel.boundingBox())?.height
+    const changedPayload = Object.fromEntries(Object.keys(payload).map(key => [key, -1]))
+    await after.fill(JSON.stringify(changedPayload))
+    await expect(stats).toContainText('~500 modified')
+    expect((await pathsPanel.boundingBox())?.height).toBe(height)
+    expect((await diffPanel.boundingBox())?.height).toBe(height)
+    expect(await page.locator('#path-list').evaluate(node => node.scrollHeight > node.clientHeight)).toBe(true)
+  }
   await page.getByRole('button', { name: 'Load Sample API Diff' }).click()
   await expect(stats).toContainText('+2 added')
   expect(new URL(page.url()).search).toBe('')
