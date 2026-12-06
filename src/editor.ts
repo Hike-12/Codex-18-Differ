@@ -1,5 +1,5 @@
-import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
-import { Compartment, EditorState, Transaction } from '@codemirror/state'
+import { defaultKeymap, history, historyKeymap, isolateHistory, redo } from '@codemirror/commands'
+import { Annotation, EditorState, Transaction } from '@codemirror/state'
 import { EditorView, keymap, lineNumbers, placeholder } from '@codemirror/view'
 
 interface EditorOptions {
@@ -12,59 +12,70 @@ interface EditorOptions {
   normalizePaste: (value: string) => string
 }
 
-export function payloadEditor({ parent, label, warning, hint, initialValue, onInput, normalizePaste }: EditorOptions) {
-  const access = new Compartment()
-  let lastValue = initialValue
-  let masked = false
-  function editability(readOnly: boolean) {
-    return [
-      EditorView.editable.of(!readOnly),
-      EditorState.readOnly.of(readOnly),
-      EditorView.contentAttributes.of(readOnly ? { 'aria-readonly': 'true', tabindex: '0' } : {}),
-    ]
-  }
+const fromWorkspace = Annotation.define<boolean>()
 
-  const view = new EditorView({
-    doc: initialValue,
-    parent,
-    extensions: [
-      access.of(editability(false)),
-      EditorState.tabSize.of(2),
-      EditorView.contentAttributes.of({
-        'aria-labelledby': label.id,
-        'aria-describedby': warning.id,
-        'aria-multiline': 'true',
-        spellcheck: 'false',
-        autocapitalize: 'off',
-        autocomplete: 'off',
-      }),
-      lineNumbers(),
-      placeholder(hint),
-      history(),
-      keymap.of([...defaultKeymap, ...historyKeymap]),
-      EditorView.clipboardInputFilter.of((value, state) => {
-        const { from, to } = state.selection.main
-        return from === 0 && to === state.doc.length ? normalizePaste(value) : value
-      }),
-      EditorView.updateListener.of(update => {
-        if (!update.docChanged || update.transactions.every(transaction => transaction.annotation(Transaction.addToHistory) === false)) return
-        lastValue = update.state.doc.toString()
-        onInput(lastValue)
-      }),
-    ],
-  })
+export function payloadEditor({ parent, label, warning, hint, initialValue, onInput, normalizePaste }: EditorOptions) {
+  let lastValue = initialValue
+  let unmasked: { state: EditorState; value: string } | undefined
+
+  const extensions = [
+    EditorState.tabSize.of(2),
+    EditorView.contentAttributes.of({
+      'aria-labelledby': label.id,
+      'aria-describedby': warning.id,
+      'aria-multiline': 'true',
+      spellcheck: 'false',
+      autocapitalize: 'off',
+      autocomplete: 'off',
+    }),
+    lineNumbers(),
+    placeholder(hint),
+    history(),
+    keymap.of([
+      { key: 'Mod-Shift-z', run: redo, preventDefault: true },
+      ...defaultKeymap,
+      ...historyKeymap,
+    ]),
+    EditorView.clipboardInputFilter.of((value, state) => {
+      const { from, to } = state.selection.main
+      return from === 0 && to === state.doc.length ? normalizePaste(value) : value
+    }),
+    EditorView.updateListener.of(update => {
+      if (!update.docChanged || update.transactions.every(transaction => transaction.annotation(fromWorkspace))) return
+      lastValue = update.state.doc.toString()
+      onInput(lastValue)
+    }),
+  ]
+
+  const view = new EditorView({ doc: initialValue, parent, extensions })
   label.addEventListener('click', () => view.focus())
 
   return {
     set(value: string, readOnly: boolean, invalid: boolean) {
-      if (value !== lastValue || readOnly !== masked) {
+      if (readOnly && !unmasked) {
+        unmasked = { state: view.state, value: lastValue }
+        view.setState(EditorState.create({
+          doc: value,
+          extensions: [
+            ...extensions,
+            EditorView.editable.of(false),
+            EditorState.readOnly.of(true),
+            EditorView.contentAttributes.of({ 'aria-readonly': 'true', tabindex: '0' }),
+          ],
+        }))
+        lastValue = value
+      } else if (!readOnly && unmasked) {
+        view.setState(unmasked.state)
+        lastValue = unmasked.value
+        unmasked = undefined
+      }
+
+      if (value !== lastValue) {
         view.dispatch({
-          changes: value === lastValue ? undefined : { from: 0, to: view.state.doc.length, insert: value },
-          effects: readOnly === masked ? undefined : access.reconfigure(editability(readOnly)),
-          annotations: Transaction.addToHistory.of(false),
+          changes: { from: 0, to: view.state.doc.length, insert: value },
+          annotations: [fromWorkspace.of(true), readOnly ? Transaction.addToHistory.of(false) : isolateHistory.of('full')],
         })
         lastValue = value
-        masked = readOnly
       }
       view.contentDOM.setAttribute('aria-invalid', String(invalid))
     },

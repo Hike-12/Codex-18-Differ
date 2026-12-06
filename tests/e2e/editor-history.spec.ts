@@ -1,0 +1,45 @@
+import { expect, test } from '@playwright/test'
+
+test('undo and redo stay in sync with both payloads and the diff', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Clear', exact: true }).click()
+  const before = page.getByRole('textbox', { name: 'Before', exact: true })
+  const after = page.getByRole('textbox', { name: 'After', exact: true })
+  const stats = page.locator('#stats')
+
+  await before.fill('{"price":120}')
+  await after.fill('{"price":145}')
+  await expect(stats).toContainText('~1 modified')
+  await after.press('Control+z')
+  await expect(after.getByText('Paste your updated payload')).toBeVisible()
+  await expect(stats).toContainText('−1 removed')
+  await after.press('Control+Shift+Z')
+  await expect(after).toHaveText('{"price":145}')
+  await expect(stats).toContainText('~1 modified')
+
+  await page.getByRole('button', { name: 'Format', exact: true }).click()
+  await expect(before).toHaveText(/\{\s+"price": 120\s+\}/, { useInnerText: true })
+  await before.press('Control+z')
+  await expect(before).toHaveText('{"price":120}')
+  await before.press('Control+y')
+  await expect(before).toHaveText(/\{\s+"price": 120\s+\}/, { useInnerText: true })
+
+  await page.getByLabel('Mask secrets').check()
+  await expect(before).toHaveAttribute('aria-readonly', 'true')
+  await page.getByLabel('Mask secrets').uncheck()
+  await before.press('Control+z')
+  await expect(before).toHaveText('{"price":120}')
+
+  await page.getByRole('button', { name: 'Clear', exact: true }).click()
+  await before.press('Control+z')
+  await expect(before).toHaveText('{"price":120}')
+  await expect(stats).toContainText('−1 removed')
+
+  await page.evaluate(() => navigator.clipboard.writeText('{"price":999}'))
+  await before.press('Control+a')
+  await before.press('Control+v')
+  await expect(before).toHaveText(/"price": 999/)
+  await before.press('Control+z')
+  await expect(before).toHaveText('{"price":120}')
+})
