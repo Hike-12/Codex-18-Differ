@@ -245,8 +245,7 @@ textarea:focus-visible { outline-color: var(--editor-focus); }
 .path-detail { grid-area: detail; color: var(--muted); }
 .path-item .path-arrow { grid-area: jump; align-self: center; color: var(--dim); }
 .path-empty { padding: 14px 12px; color: var(--muted); font-size: 12px; }
-.path-footer { display: flex; flex-wrap: wrap; gap: var(--space); padding: 9px 12px; background: var(--surface); }
-.path-footer button { flex: 1 0 auto; }
+.path-footer { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space); padding: 9px 12px; background: var(--surface); }
 * { scrollbar-width: thin; scrollbar-color: #a4a394 transparent; }
 ::selection { color: var(--canvas); background: var(--accent); }
 .editor textarea::selection { color: var(--editor); background: var(--editor-focus); }

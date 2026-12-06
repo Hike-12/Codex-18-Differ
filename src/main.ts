@@ -48,6 +48,7 @@ let comparison = calculate()
 let selected: number | undefined
 let pending: number | undefined
 let copyRequest = 0
+let copyFeedback: number | undefined
 const copyActions = [
   { id: 'copy-diff', label: 'Copy Full Diff', includeValues: true },
   { id: 'copy', label: 'Copy Changed Paths', includeValues: false },
@@ -66,6 +67,8 @@ function calculate() {
 }
 
 function resetCopy() {
+  window.clearTimeout(copyFeedback)
+  copyFeedback = undefined
   copyRequest++
   for (const { id, label } of copyActions) element(id + '-label').textContent = label
   element('copy-status').textContent = ''
@@ -421,6 +424,7 @@ for (const { id, includeValues } of copyActions) {
     element(id + '-label').textContent = status
     element('copy-status').textContent = status === 'Copied' && includeValues && mask.checked
       ? 'Copied full diff with values masked' : status
+    copyFeedback = window.setTimeout(resetCopy, 3_000)
   })
 }
 

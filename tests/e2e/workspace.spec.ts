@@ -51,13 +51,20 @@ test('compares payloads locally through the workspace', async ({ page, context }
   expect(clipboard.split(/\r?\n/)).toContain('$.data.pricing.total')
   expect(clipboard).not.toContain('135')
 
-  await page.getByRole('button', { name: 'Copy Full Diff' }).click()
-  await expect(page.locator('#copy-diff')).toHaveText('Copied')
+  const fullDiffButton = page.locator('#copy-diff')
+  const pathsButton = page.locator('#copy')
+  const copyLayout = [await fullDiffButton.boundingBox(), await pathsButton.boundingBox()]
+  await fullDiffButton.click()
+  await expect(fullDiffButton).toHaveText('Copied')
+  expect([await fullDiffButton.boundingBox(), await pathsButton.boundingBox()]).toEqual(copyLayout)
   const report = (await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n')
   expect(report).toContain('+2 added | -1 removed | ~3 modified')
   expect(report).toContain('~ $.data.pricing.total\n  Before: 110\n  After: 135')
   expect(report).toContain('$.data.pricing.billingCycle\n  Before: (missing)\n  After: "monthly"')
   expect(report).toContain('$.data.pricing.legacyRate\n  Before: 0.15\n  After: (missing)')
+  await expect(fullDiffButton).toBeEnabled()
+  await expect(fullDiffButton).toHaveText('Copy Full Diff')
+  expect([await fullDiffButton.boundingBox(), await pathsButton.boundingBox()]).toEqual(copyLayout)
 
   await page.getByLabel('Show only changes').check()
   const fold = beforePane.getByRole('button', { name: /unchanged line/ }).first()
