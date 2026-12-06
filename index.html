@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101112">
+  <meta name="description" content="Compare API responses, .env files, and text locally in your browser.">
+  <link rel="icon" href="data:,">
+  <title>LocalDiff | Payload diff</title>
+</head>
+<body>
+  <header class="masthead">
+    <div class="frame topbar">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>Local<span>Diff</span></div>
+      <span class="privacy"><i aria-hidden="true"></i> LOCAL ONLY <span aria-hidden="true">·</span> ZERO NETWORK</span>
+    </div>
+  </header>
+  <main class="frame workspace">
+    <div class="intro">
+      <div>
+        <h1>Payload diff</h1>
+        <p>Compare API responses, Python dicts, .env files, and plain text.</p>
+      </div>
+      <button id="sample" class="sample" type="button"><span aria-hidden="true">▷</span> Load Sample API Diff</button>
+    </div>
+    <section class="inputs" aria-label="Payload inputs">
+      <div class="input-toolbar">
+        <fieldset class="modes">
+          <legend class="visually-hidden">Input mode</legend>
+          <label><input type="radio" name="mode" value="auto" checked><span>Auto</span></label>
+          <label><input type="radio" name="mode" value="json"><span>JSON</span></label>
+          <label><input type="radio" name="mode" value="env"><span>.ENV</span></label>
+          <label><input type="radio" name="mode" value="text"><span>Text</span></label>
+        </fieldset>
+        <div class="actions">
+          <button id="swap" type="button"><span aria-hidden="true">⇄</span> Swap</button>
+          <button id="format" type="button"><span aria-hidden="true">{ }</span> Format</button>
+          <button id="clear" type="button"><span aria-hidden="true">×</span> Clear</button>
+        </div>
+      </div>
+      <div class="editors">
+        <div class="editor">
+          <div class="editor-head">
+            <label for="before"><i aria-hidden="true"></i> Before</label>
+            <span id="before-meta"></span>
+          </div>
+          <div class="editor-body">
+            <div id="before-gutter" class="editor-gutter" aria-hidden="true"></div>
+            <textarea id="before" aria-describedby="before-warning" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" placeholder="Paste your original payload"></textarea>
+          </div>
+          <div class="warning" id="before-warning" role="status" hidden></div>
+        </div>
+        <div class="editor after">
+          <div class="editor-head">
+            <label for="after"><i aria-hidden="true"></i> After</label>
+            <span id="after-meta"></span>
+          </div>
+          <div class="editor-body">
+            <div id="after-gutter" class="editor-gutter" aria-hidden="true"></div>
+            <textarea id="after" aria-describedby="after-warning" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" placeholder="Paste your updated payload"></textarea>
+          </div>
+          <div class="warning" id="after-warning" role="status" hidden></div>
+        </div>
+      </div>
+    </section>
+    <div class="options" aria-label="Comparison options">
+      <label><input id="sort" type="checkbox" checked><span>Sort keys recursively</span></label>
+      <label><input id="collapse" type="checkbox"><span>Show only changes</span></label>
+      <label><input id="ignore-arrays" type="checkbox"><span>Ignore array order</span></label>
+      <label class="mask"><input id="mask" type="checkbox"><span>Mask secrets</span></label>
+    </div>
+    <div class="results">
+      <section class="diff panel" id="diff" aria-labelledby="diff-heading">
+        <div class="panel-head">
+          <h2 id="diff-heading">Side-by-side diff</h2>
+          <div class="stats" id="stats" aria-live="polite">
+            <span class="added" id="added"></span>
+            <span class="removed" id="removed"></span>
+            <span class="modified" id="modified"></span>
+          </div>
+        </div>
+        <div class="diff-panes">
+          <div class="diff-side">
+            <h3>Before</h3>
+            <div class="diff-scroll" id="before-diff" tabindex="0" aria-label="Before diff"></div>
+          </div>
+          <div class="diff-side">
+            <h3>After</h3>
+            <div class="diff-scroll" id="after-diff" tabindex="0" aria-label="After diff"></div>
+          </div>
+        </div>
+        <div class="diff-message" id="diff-message" role="status" hidden></div>
+      </section>
+      <section class="paths panel" aria-labelledby="paths-heading">
+        <div class="panel-head">
+          <h2 id="paths-heading">Changed paths</h2>
+          <span id="paths-count" class="path-count"></span>
+        </div>
+        <div id="path-list" class="path-list"></div>
+        <div class="path-footer">
+          <button id="copy" type="button"><span aria-hidden="true">⧉</span> <span id="copy-label">Copy Changed Paths</span></button>
+          <span id="copy-status" class="visually-hidden" role="status"></span>
+        </div>
+      </section>
+    </div>
+  </main>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
