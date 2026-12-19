@@ -21,17 +21,27 @@ function valueAt(container: Container, key: Key) {
 }
 
 function labelOf(key: Key) {
-  return typeof key === 'number' ? '' : JSON.stringify(key) + ': '
+  return typeof key === 'number' ? '' : quote(key) + ': '
 }
 
 // Quotes, controls, and lone UTF-16 surrogates can expand during serialization.
+const needsEscaping = /["\\\u0000-\u001f\ud800-\udfff]/
+
+function quote(text: string) {
+  return needsEscaping.test(text) ? JSON.stringify(text) : '"' + text + '"'
+}
+
 function quotedWidth(text: string) {
-  return /["\\\u0000-\u001f\ud800-\udfff]/.test(text) ? JSON.stringify(text).length : text.length + 2
+  return needsEscaping.test(text) ? JSON.stringify(text).length : text.length + 2
 }
 
 function scalarWidth(value: JsonValue) {
   if (typeof value === 'string') return quotedWidth(value)
   return String(value).length
+}
+
+function scalarText(value: JsonValue) {
+  return typeof value === 'string' ? quote(value) : String(value)
 }
 
 interface Parent {
@@ -141,8 +151,8 @@ function indexAlignedJson(left: Container, right: Container, request: CompareReq
     if (maskedOnly) return { before: masked, after: masked, masked }
     const l = valueAt(parent.left, key)
     const r = valueAt(parent.right, key)
-    const before = prefix + jsonText(l) + suffix
-    return { before, after: l === r ? before : prefix + jsonText(r) + suffix, masked }
+    const before = prefix + scalarText(l) + suffix
+    return { before, after: l === r ? before : prefix + scalarText(r) + suffix, masked }
   }
 
   function rowPage(start: number): DiffRow[] {

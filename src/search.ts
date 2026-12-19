@@ -5,42 +5,56 @@ function foldCase(value: string) {
   return value.replaceAll('İ', 'I').toLowerCase().replaceAll('ς', 'σ')
 }
 
-// Interleave the two sides in display order. Newlines keep single-line queries
-// inside one cell and allow one native substring scan for the entire diff.
+interface Block {
+  start: number
+  text: string
+  folded?: string
+}
+
+// Interleave the two sides in display order. Split only between rows so
+// single-line searches never need to look across a block boundary.
 export function buildSearchIndex(rowCount: number, read: (row: number) => [string, string]) {
   const starts = new Uint32Array(rowCount * 2 + 1)
-  // Flatten batches so joining a large payload doesn't retain every rendered line.
-  const blocks: string[] = []
-  const cells: string[] = []
-  for (let row = 0; row < rowCount; row++) {
-    const [before, after] = read(row)
-    const index = row * 2
-    cells.push(before, after)
-    starts[index + 1] = starts[index] + before.length + 1
-    starts[index + 2] = starts[index + 1] + after.length + 1
-    if (cells.length === 2048) {
-      blocks.push(cells.join('\n'))
-      cells.length = 0
+  const blocks: Block[] = []
+  const blockSize = 1024
+  for (let start = 0; start < rowCount; start += blockSize) {
+    const cells: string[] = []
+    const end = Math.min(start + blockSize, rowCount)
+    for (let row = start; row < end; row++) {
+      const [before, after] = read(row)
+      const index = row * 2
+      cells.push(before, after)
+      starts[index + 1] = starts[index] + before.length + 1
+      starts[index + 2] = starts[index + 1] + after.length + 1
     }
+    blocks.push({ start: starts[start * 2], text: cells.join('\n') })
   }
-  if (cells.length) blocks.push(cells.join('\n'))
-  const text = blocks.join('\n')
-  let folded: string | undefined
+  let previous: { needle: string; matchCase: boolean; blocks: Block[] } | undefined
 
   function find(query: string, matchCase: boolean) {
     if (!query || query.includes('\n')) return new Uint32Array()
     const needle = matchCase ? query : foldCase(query)
-    const source = matchCase ? text : (folded ??= foldCase(text))
+    // Extending a query cannot add hits in blocks that already missed.
+    const candidates = previous?.matchCase === matchCase && needle.startsWith(previous.needle) ? previous.blocks : blocks
+    const matching: Block[] = []
     let hits = new Uint32Array(256)
     let length = 0
-    for (let at = source.indexOf(needle); at >= 0; at = source.indexOf(needle, at + needle.length)) {
-      if (length === hits.length) {
-        const larger = new Uint32Array(length * 2)
-        larger.set(hits)
-        hits = larger
+    for (const block of candidates) {
+      const source = matchCase ? block.text : (block.folded ??= foldCase(block.text))
+      let at = source.indexOf(needle)
+      if (at < 0) continue
+      matching.push(block)
+      while (at >= 0) {
+        if (length === hits.length) {
+          const larger = new Uint32Array(length * 2)
+          larger.set(hits)
+          hits = larger
+        }
+        hits[length++] = block.start + at
+        at = source.indexOf(needle, at + needle.length)
       }
-      hits[length++] = at
     }
+    previous = { needle, matchCase, blocks: matching }
     return hits.subarray(0, length)
   }
   return { starts, find }
