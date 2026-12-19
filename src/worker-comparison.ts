@@ -1,6 +1,7 @@
 import { copyText, pageSize, prepareComparison, prepareEditors, type CompareRequest, type ListName, type Page, type WorkerResponse } from './comparison.ts'
 import { arraysAlignByIndex, equalScalar, jsonPath, jsonText, type Change, type DiffRow } from './diff.ts'
 import { isObject, type JsonValue } from './parser.ts'
+import { buildSearchIndex, indexRows } from './search.ts'
 
 type Ready = Extract<WorkerResponse, { kind: 'ready' }>
 interface WorkerComparison {
@@ -9,6 +10,7 @@ interface WorkerComparison {
   changes: number
   page(list: ListName, start: number): Page
   copy(includeValues: boolean, mask: boolean): string
+  searchIndex(): ReturnType<typeof buildSearchIndex>
 }
 
 type JsonObject = Record<string, JsonValue>
@@ -126,6 +128,23 @@ function indexAlignedJson(left: Container, right: Container, request: CompareReq
       after: mask ? '***' : jsonText(valueAt(parent.right, key)) }
   }
 
+  function lineText(i: number, maskedOnly = false) {
+    const parent = parents[i]
+    const key = keys[i]
+    if (!parent) {
+      const text = String(key)
+      return { before: text, after: text, masked: text }
+    }
+    const prefix = parent.indent + labelOf(key)
+    const suffix = parent.lastKey === key ? '' : ','
+    const masked = prefix + '"***"' + suffix
+    if (maskedOnly) return { before: masked, after: masked, masked }
+    const l = valueAt(parent.left, key)
+    const r = valueAt(parent.right, key)
+    const before = prefix + jsonText(l) + suffix
+    return { before, after: l === r ? before : prefix + jsonText(r) + suffix, masked }
+  }
+
   function rowPage(start: number): DiffRow[] {
     // Find the first change in this page, including when a jump skips many pages.
     let next = 0
@@ -137,24 +156,12 @@ function indexAlignedJson(left: Container, right: Container, request: CompareReq
     }
     const items: DiffRow[] = []
     for (let i = start; i < Math.min(keys.length, start + pageSize); i++) {
-      const parent = parents[i]
-      const key = keys[i]
       const number = i + 1
       const identity = String(number)
-      if (!parent) {
-        const text = String(key)
-        const cell = { identity, number, text, masked: text }
-        items.push({ kind: 'same', before: cell, after: cell })
-        continue
-      }
-      const prefix = parent.indent + labelOf(key)
-      const suffix = parent.lastKey === key ? '' : ','
       const changeId = changed[next] === i ? next++ : undefined
-      const masked = prefix + '"***"' + suffix
-      const l = valueAt(parent.left, key)
-      const r = valueAt(parent.right, key)
-      const before = { identity, number, masked, changeId, text: prefix + jsonText(l) + suffix }
-      const after = l === r ? before : { ...before, text: prefix + jsonText(r) + suffix }
+      const line = lineText(i)
+      const before = { identity, number, masked: line.masked, changeId, text: line.before }
+      const after = line.before === line.after ? before : { ...before, text: line.after }
       items.push({ kind: changeId === undefined ? 'same' : 'modified', before, after })
     }
     return items
@@ -168,6 +175,12 @@ function indexAlignedJson(left: Container, right: Container, request: CompareReq
     metadata: { inputs: { before: { kind: 'json' }, after: { kind: 'json' } }, format: 'json',
       unchanged, widths, stats, jumpRows: Int32Array.from(changed), formatted: undefined, masked: undefined },
     rows: keys.length, changes: changed.length,
+    searchIndex() {
+      return buildSearchIndex(keys.length, i => {
+        const line = lineText(i, request.mask)
+        return [line.before, line.after]
+      })
+    },
     page(list, start) {
       const items = list === 'rows' ? rowPage(start) :
         Array.from({ length: Math.min(pageSize, changed.length - start) }, (_, i) => changeAt(start + i))
@@ -194,6 +207,7 @@ export function prepareWorkerComparison(request: CompareRequest, editors = prepa
   const { rows, changes, ...metadata } = prepareComparison(request, editors)
   return {
     metadata, rows: rows.length, changes: changes.length,
+    searchIndex: () => indexRows(rows, request.mask),
     page(list, start) {
       const items = list === 'rows' ? rows.slice(start, start + pageSize) : changes.slice(start, start + pageSize)
       return { list, start, items }
