@@ -23,6 +23,7 @@
   --added: #e9f0e7;
   --removed: #f7e9e9;
   --modified: #f6eddc;
+  --match: #f8df8a;
   --editor: #222824;
   --editor-gutter: #1e231f;
   --editor-ink: #e2e7db;
@@ -164,6 +165,79 @@ h1 { font-size: clamp(40px, 6vw, 64px); line-height: 1; font-weight: 740; letter
 .compare-status { color: var(--muted); font: 400 12px var(--mono); }
 .compare-status:empty { display: none; }
 .panel-head h2 { font-size: 18px; font-weight: 680; letter-spacing: -.02em; }
+.diff { container-type: inline-size; }
+.diff .panel-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: auto minmax(300px, 1fr) minmax(0, max-content);
+  gap: 8px 16px;
+  padding-block: 6px;
+}
+.diff-find {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  max-width: 420px;
+  justify-self: center;
+  min-width: 0;
+  padding: 2px 3px 2px 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  color: var(--muted);
+  background: var(--paper);
+  cursor: text;
+}
+.diff-find:hover { border-color: var(--dim); }
+.diff-find:focus-within { border-color: var(--accent); outline: 1px solid var(--accent); }
+.diff-find > svg { flex: 0 0 16px; height: 16px; }
+.diff-find input {
+  min-width: 0;
+  flex: 1;
+  padding: 0 var(--space);
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 14px;
+  outline: none;
+}
+.diff-find input::placeholder { color: var(--dim); }
+.diff-find input::-webkit-search-cancel-button { display: none; }
+.diff-find kbd, #find-count { margin-right: 6px; font: 400 11px var(--mono); white-space: nowrap; }
+.diff-find kbd { border-radius: 3px; border: 1px solid var(--line); padding: 1px 4px; }
+#find-count:empty { display: none; }
+#find-count.no-matches { color: var(--red); }
+.diff-find button {
+  flex: 0 0 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  color: inherit;
+  background: transparent;
+}
+#find-case { font-size: 14px; font-weight: 600; }
+#find-case[aria-pressed="true"] { background: var(--accent); color: var(--paper); }
+#find-case[aria-pressed="true"]:focus-visible { outline-color: var(--editor-focus); }
+.line-code mark { color: var(--ink); background: var(--match); }
+.line-code mark.current { background: var(--accent); color: var(--paper); }
+@container (max-width: 759px) {
+  .diff .panel-head { grid-template-columns: auto auto; padding-block: var(--space); }
+  .diff-find { grid-row: 2; grid-column: 1 / -1; max-width: none; }
+  .diff .stats { justify-self: end; }
+}
+@container (max-width: 465px) {
+  .diff .panel-head { grid-template-columns: minmax(0, 1fr); }
+  .diff .stats { justify-self: start; gap: 4px; font-size: 11px; }
+  .diff .stats span { padding-inline: 4px; }
+  .diff-find { grid-row: 3; }
+  .diff-find kbd, .diff-title:has(.compare-status:not(:empty)) + .diff-find #find-count { display: none; }
+  #find-count { position: absolute; top: 12px; right: 12px; margin: 0; }
+  .diff-find input { font-size: 16px; }
+  .diff-find button { flex-basis: 32px; min-height: 32px; }
+  .diff-title { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; }
+}
 .stats { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font: 400 12px var(--mono); }
 .stats span { display: inline-flex; align-items: center; white-space: nowrap; padding: 4px 6px; border-radius: 3px; border: 1px solid var(--line); }
 .stats .added, .diff-line.added { background: var(--added); color: var(--green); }
@@ -178,7 +252,7 @@ h1 { font-size: clamp(40px, 6vw, 64px); line-height: 1; font-weight: 740; letter
   font: 500 10px var(--mono);
   text-transform: uppercase;
 }
-.diff-scroll { position: relative; height: 480px; overflow: auto; scrollbar-gutter: stable; font-family: var(--mono); font-size: 11.5px; }
+.diff-scroll { position: relative; height: 480px; overflow: auto; contain: strict; overflow-anchor: none; scrollbar-gutter: stable; font-family: var(--mono); font-size: 11.5px; }
 .diff-line { width: max-content; min-width: 100%; display: flex; align-items: stretch; gap: 0; height: 24px; font: 400 11.5px/24px var(--mono); }
 .line-number { flex: 0 0 37px; padding-right: 8px; text-align: right; color: var(--dim); user-select: none; }
 .line-marker { flex: 0 0 15px; text-align: center; user-select: none; }

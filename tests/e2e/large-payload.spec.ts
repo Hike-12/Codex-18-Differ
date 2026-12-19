@@ -28,6 +28,9 @@ test('compares 10,000 and 100,000 JSON lines locally with bounded DOM', async ({
   })
 
   const stats = page.locator('#stats')
+  const search = page.getByRole('searchbox', { name: 'Find in diff' })
+  const counter = page.locator('#find-count')
+  const active = page.locator('#diff mark.current')
   for (const size of [10_000, 100_000]) {
     for (const name of ['Before', 'After']) {
       await page.getByRole('textbox', { name, exact: true }).press('Control+a')
@@ -61,9 +64,46 @@ test('compares 10,000 and 100,000 JSON lines locally with bounded DOM', async ({
     expect(await page.locator('.diff-line').count()).toBeLessThan(100)
     expect(await page.locator('.cm-line').count()).toBeLessThan(150)
     expect(await page.locator('.path-item').count()).toBeLessThan(40)
+    if (size === 10_000) {
+      await search.fill('"field9999": -1')
+      await expect(page.locator('#after-diff mark.current')).toHaveText('"field9999": -1')
+      await page.getByRole('button', { name: 'Swap' }).click()
+      await expect(page.locator('#before-diff mark.current')).toHaveText('"field9999": -1')
+      await page.getByLabel('Mask secrets').check()
+      await expect(search).toHaveValue('')
+      await search.fill(': -1')
+      await expect(counter).toHaveText('No matches')
+      await expect(active).toHaveCount(0)
+      await page.getByLabel('Mask secrets').uncheck()
+      await expect(page.locator('#compare-status')).toBeEmpty()
+      await expect(page.getByRole('textbox', { name: 'Before', exact: true })).not.toHaveAttribute('aria-readonly', 'true')
+    }
   }
 
   await expect(page.locator('html')).toHaveAttribute('data-worker-count', '1')
+  await search.fill('field')
+  await expect(counter).toHaveText('1 / 200000')
+  await search.press('Shift+Enter')
+  await expect(counter).toHaveText('200000 / 200000')
+  await expect(page.locator('#after-diff .diff-line:has(mark.current)')).toContainText('"field99999": -1')
+  await expect(active).toBeInViewport()
+  await search.press('Enter')
+  await expect(page.locator('#before-diff .diff-line:has(mark.current)')).toContainText('"field0": 0')
+  await search.evaluate(node => {
+    if (!(node instanceof HTMLInputElement)) throw new Error('Missing search field')
+    for (const query of ['f', 'fi', 'missing', 'FIELD88888', '"field91234": -1']) {
+      node.value = query
+      node.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+  })
+  await expect(counter).toHaveText('1 / 1')
+  await expect(active).toHaveText('"field91234": -1')
+  await expect(active).toBeInViewport()
+  await expect(search).toBeFocused()
+  await search.press('Escape')
+  await expect(active).toHaveCount(0)
+  await expect(page.locator('html')).toHaveAttribute('data-worker-count', '1')
+  expect(await page.locator('.diff-line').count()).toBeLessThan(100)
   const first = page.locator('.path-item').first()
   await first.focus()
   await first.press('End')

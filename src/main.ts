@@ -10,6 +10,7 @@ import { payloadEditor } from './editor.ts'
 import { parseInput, type Mode } from './parser.ts'
 import { sample } from './sample.ts'
 import { readWorkspace, saveWorkspace } from './workspace-storage.ts'
+import { diffFind, type Match } from './diff-find.ts'
 
 type Side = keyof typeof sample
 const sides: Side[] = ['before', 'after']
@@ -43,6 +44,7 @@ function editor(side: Side) {
     initialValue: raw[side],
     onInput(value) {
       cancelComparison()
+      find.reset()
       for (const { id } of copyActions) button(id).disabled = true
       raw[side] = value
       scheduleSave()
@@ -102,6 +104,14 @@ const diffLists = {
   after: virtualList(panes.after, 24, index => diffDisplayLine('after', index)),
 }
 const paths = virtualList(pathList, 52, pathItem)
+const find = diffFind({
+  field: input('find'), shortcut: element('find-shortcut'), count: element('find-count'),
+  previous: button('find-prev'), next: button('find-next'), clear: button('find-clear'),
+  matchCase: button('find-case'), reveal: revealMatch,
+})
+let searchFold: number | undefined
+let pendingMatch: Match | undefined
+const firstColumn = { before: 0, after: 0 }
 
 function create<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag)
@@ -159,6 +169,9 @@ function update(resetPosition = false, format = false) {
   resultWorker = undefined
   const request = compareRequest(format)
   resetCopy()
+  find.reset()
+  pendingMatch = undefined
+  searchFold = undefined
 
   function show(result: DisplayComparison) {
     comparison = result
@@ -182,7 +195,9 @@ function update(resetPosition = false, format = false) {
 
   if (request.before.length + request.after.length < backgroundThreshold) {
     reusableWorker?.terminate()
-    show(prepareComparison(request))
+    const result = prepareComparison(request)
+    show(result)
+    find.attach({ rows: result.rows, mask: request.mask })
     return
   }
 
@@ -223,10 +238,19 @@ function update(resetPosition = false, format = false) {
       element('compare-status').textContent = ''
       message.initial.forEach(put)
       show({ ...message.metadata, rows: list<DiffRow>('rows', message.rows), changes: list<Change>('changes', message.changes) })
+      find.attach({ worker, generation: current, cached: () => Array.from(pages.rows.keys()) })
+    } else if (resultWorker === worker && message.kind === 'search-index') {
+      find.setStarts(message.starts)
+    } else if (resultWorker === worker && message.kind === 'matches') {
+      message.pages.forEach(put)
+      find.receive(message.id, message.offsets)
     } else if (resultWorker === worker && message.kind === 'page') {
       put(message.page)
       if (message.page.list === 'changes') paths.refresh(message.page.start, pageSize)
-      else for (const side of sides) diffLists[side].refresh()
+      else {
+        for (const side of sides) diffLists[side].refresh()
+        scrollToMarkedText()
+      }
     } else if (resultWorker === worker && message.kind === 'copy' && message.id === copyRequest) {
       copyReply?.(message.text)
       copyReply = undefined
@@ -263,19 +287,48 @@ function renderEditors(waiting = false) {
   button('clear').disabled = !raw.before && !raw.after
 }
 
-function highlight(text: string, code: HTMLElement) {
-  const pattern = /"(?:\\.|[^"\\])*"(?=\s*:)|"(?:\\.|[^"\\])*"|\b(?:true|false|null)\b|(?<![\w.])-?\d+(?:\.\d+)?(?:e[+-]?\d+)?|\*{3}/gi
+function highlight(text: string, code: HTMLElement, row: number, side: Side) {
+  const column = pendingMatch?.row === row && pendingMatch.side === side ? pendingMatch.column : firstColumn[side]
+  const matches = find.line(row, side, column)
+  if (matches?.dense) code.classList.add('dense')
+  const syntax = comparison.format === 'json' && text.length < 4_096
+  if (!syntax && !matches) {
+    code.textContent = text
+    return
+  }
   let cursor = 0
+  let hit = matches?.first ?? 0
+  // A single match can span a key, punctuation and a value. Keep one mark
+  // around it and syntax-highlight the unmarked parts of each token.
+  function appendThrough(end: number, type?: string) {
+    while (cursor < end) {
+      const at = matches && hit < matches.end ? matches.offsets[hit] - matches.start : Infinity
+      if (matches && cursor === at) {
+        const word = text.slice(at, at + matches.length)
+        const mark = create('mark', hit === matches.current ? 'current' : '', word)
+        mark.dataset.match = String(hit)
+        code.append(mark)
+        cursor += word.length
+        hit++
+      } else {
+        const stop = Math.min(at, end)
+        const part = text.slice(cursor, stop)
+        code.append(type ? create('span', 'token-' + type, part) : part)
+        cursor = stop
+      }
+    }
+  }
+  if (!syntax) return appendThrough(text.length)
+  const pattern = /"(?:\\.|[^"\\])*"(?=\s*:)|"(?:\\.|[^"\\])*"|\b(?:true|false|null)\b|(?<![\w.])-?\d+(?:\.\d+)?(?:e[+-]?\d+)?|\*{3}/gi
   for (const match of text.matchAll(pattern)) {
     const word = match[0]
-    code.append(text.slice(cursor, match.index))
+    appendThrough(match.index)
     const type = word[0] === '"'
       ? (/^\s*:/.test(text.slice(match.index + word.length)) ? 'key' : 'string')
       : /^[\d-]/.test(word) ? 'number' : 'literal'
-    code.append(create('span', 'token-' + type, word))
-    cursor = match.index + word.length
+    appendThrough(match.index + word.length, type)
   }
-  code.append(text.slice(cursor))
+  appendThrough(text.length)
 }
 
 function diffLine(row: DiffRow, side: Side, index: number) {
@@ -288,11 +341,7 @@ function diffLine(row: DiffRow, side: Side, index: number) {
   const marker = create('span', 'line-marker', cell ? markers[kind] : '')
   marker.setAttribute('aria-hidden', 'true')
   const code = create('code', 'line-code')
-  if (cell) {
-    const text = mask.checked ? cell.masked : cell.text
-    if (comparison.format === 'json' && text.length < 4_096) highlight(text, code)
-    else code.textContent = text
-  }
+  if (cell) highlight(mask.checked ? cell.masked : cell.text, code, index, side)
   line.append(number, marker, code)
   return line
 }
@@ -305,11 +354,12 @@ function diffDisplayLine(side: Side, index: number) {
   }
   const start = ~row
   const count = (folds.get(start) ?? start + 1) - start
-  const fold = create('button', 'fold', expanded.has(start) ? '⌃  Hide ' + count + ' unchanged'
+  const open = expanded.has(start) || searchFold === start
+  const fold = create('button', 'fold', open ? '⌃  Hide ' + count + ' unchanged'
     : '⋯  ' + count + ' unchanged ' + (count === 1 ? 'line' : 'lines'))
   fold.type = 'button'
   fold.dataset.fold = String(start)
-  fold.setAttribute('aria-expanded', String(expanded.has(start)))
+  fold.setAttribute('aria-expanded', String(open))
   return fold
 }
 
@@ -324,7 +374,7 @@ function renderDiff() {
       while (index < start) visibleRows.push(index++)
       folds.set(start, end)
       visibleRows.push(~start)
-      if (expanded.has(start)) while (index < end) visibleRows.push(index++)
+      if (expanded.has(start) || searchFold === start) while (index < end) visibleRows.push(index++)
       index = end
     }
     while (index < rows.length) visibleRows.push(index++)
@@ -341,6 +391,89 @@ function renderDiff() {
   element('added').textContent = '+' + stats.added + ' added'
   element('removed').textContent = '−' + stats.removed + ' removed'
   element('modified').textContent = '~' + stats.modified + ' modified'
+}
+
+// Fold buttons encode their first row as ~row. When open, the button and
+// first line share a source position, so prefer the last matching entry.
+function displayPosition(row: number) {
+  if (!visibleRows) return row
+  let low = 0
+  let high = visibleRows.length
+  while (low < high) {
+    const mid = (low + high) >>> 1
+    const entry = visibleRows[mid]
+    if ((entry < 0 ? ~entry : entry) <= row) low = mid + 1
+    else high = mid
+  }
+  return low - 1
+}
+
+function visibleInPane(element: Element, pane: HTMLElement) {
+  const top = pane.getBoundingClientRect().top
+  const rect = element.getBoundingClientRect()
+  return rect.top >= top && rect.bottom <= top + pane.clientHeight
+}
+
+function refreshMarks() {
+  // Leave unrelated tokens and line numbers mounted while refining a search.
+  for (const side of sides) {
+    for (const line of panes[side].querySelectorAll<HTMLElement>('[data-row]')) {
+      const row = Number(line.dataset.row)
+      const code = line.querySelector('code')
+      if (!code || (!code.querySelector('mark') && !find.line(row, side, firstColumn[side]))) continue
+      const text = code.textContent
+      code.replaceChildren()
+      code.classList.remove('dense')
+      highlight(text, code, row, side)
+    }
+  }
+}
+
+function revealMatch(match: Match | undefined, moveTo?: number) {
+  pendingMatch = match
+  const entry = match && visibleRows?.[displayPosition(match.row)]
+  const previous = searchFold
+  if (entry !== undefined && entry < 0) searchFold = ~entry
+  else if (!match || previous === undefined || match.row < previous || match.row >= (folds.get(previous) ?? 0)) {
+    searchFold = undefined
+  }
+  if (previous !== searchFold) renderDiff()
+  if (!match) {
+    if (previous === searchFold) refreshMarks()
+    return
+  }
+  const pane = panes[match.side]
+  const line = pane.querySelector('[data-row="' + match.row + '"]')
+  if (line && visibleInPane(line, pane)) {
+    const mark = moveTo === undefined ? null : line.querySelector('[data-match="' + moveTo + '"]')
+    if (mark) {
+      element('diff').querySelector('mark.current')?.classList.remove('current')
+      mark.classList.add('current')
+    } else refreshMarks()
+  } else {
+    const position = displayPosition(match.row)
+    for (const side of sides) diffLists[side].reveal(position, true)
+  }
+  scrollToMarkedText()
+}
+
+function scrollToMarkedText() {
+  if (!pendingMatch) return
+  const pane = panes[pendingMatch.side]
+  const mark = pane.querySelector('mark.current')
+  if (!mark) return // A distant row can still be arriving from the worker.
+  pendingMatch = undefined
+  const bounds = pane.getBoundingClientRect()
+  const rect = mark.getBoundingClientRect()
+  if (rect.left < bounds.left + 12 || rect.right > bounds.left + pane.clientWidth - 12) {
+    pane.scrollLeft += rect.left - bounds.left - Math.max(12, (pane.clientWidth - rect.width) / 2)
+  }
+  if (!document.activeElement?.closest('#diff')) return
+  const head = element('diff-heading').closest('.panel-head')!
+  const top = head.getBoundingClientRect().bottom + 12
+  const bottom = (window.visualViewport?.height ?? window.innerHeight) - 24
+  if (rect.top < top) window.scrollBy(0, rect.top - top)
+  else if (rect.bottom > bottom) window.scrollBy(0, rect.bottom - bottom)
 }
 
 function pathItem(index: number) {
@@ -384,11 +517,12 @@ function renderPaths() {
 function jumpTo(index: number) {
   const row = comparison.jumpRows[index]
   if (row === undefined || row < 0) return
+  pendingMatch = undefined
   selected = index
   for (const item of pathList.querySelectorAll<HTMLButtonElement>('.path-item')) {
     item.setAttribute('aria-pressed', String(item.dataset.change === String(index)))
   }
-  const position = visibleRows?.indexOf(row) ?? row
+  const position = displayPosition(row)
   for (const side of sides) diffLists[side].reveal(position, true)
   const side = comparison.changes.at(index)?.kind === 'removed' ? 'before' : 'after'
   const pane = panes[side]
@@ -427,6 +561,13 @@ for (const side of sides) {
   const pane = panes[side]
   const other = panes[side === 'before' ? 'after' : 'before']
   pane.addEventListener('scroll', () => {
+    const widths = comparison.widths
+    const columns = mask.checked ? (side === 'before' ? widths.maskedBefore : widths.maskedAfter) : widths[side]
+    const column = pane.scrollLeft ? Math.round(pane.scrollLeft * columns / (pane.scrollWidth - 64)) : 0
+    if (Math.abs(column - firstColumn[side]) >= 96) {
+      firstColumn[side] = column
+      if (pane.querySelector('.line-code.dense')) diffLists[side].refresh()
+    }
     const target = scrollTargets.get(pane)
     scrollTargets.delete(pane)
     if (target?.top === pane.scrollTop && target.left === pane.scrollLeft) return
@@ -437,7 +578,8 @@ for (const side of sides) {
     const fold = eventButton(event, '[data-fold]')
     if (!fold) return
     const index = Number(fold.dataset.fold)
-    if (expanded.has(index)) expanded.delete(index)
+    if (searchFold === index) searchFold = undefined
+    else if (expanded.has(index)) expanded.delete(index)
     else expanded.add(index)
     const scroll = pane.scrollTop
     renderDiff()
@@ -469,10 +611,13 @@ collapse.addEventListener('change', () => {
   scheduleSave()
   if (pending !== undefined) update()
   expanded.clear()
+  searchFold = undefined
   renderDiff()
   for (const side of sides) panes[side].scrollTop = 0
+  find.revealCurrent()
 })
 mask.addEventListener('change', () => {
+  find.reset(true)
   scheduleSave()
   renderDiff()
   renderPaths()
@@ -481,6 +626,7 @@ mask.addEventListener('change', () => {
 })
 
 button('sample').addEventListener('click', () => {
+  find.reset(true)
   mode = 'auto'
   const auto = document.querySelector<HTMLInputElement>('input[name="mode"][value="auto"]')
   if (auto) auto.checked = true
@@ -497,6 +643,7 @@ button('swap').addEventListener('click', () => {
 })
 button('format').addEventListener('click', () => update(false, true))
 button('clear').addEventListener('click', () => {
+  find.reset(true)
   raw.before = ''
   raw.after = ''
   scheduleSave()

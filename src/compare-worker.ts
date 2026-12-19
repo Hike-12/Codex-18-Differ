@@ -1,6 +1,6 @@
-import { prepareEditors, type WorkerRequest, type WorkerResponse } from './comparison.ts'
+import { pageSize, prepareEditors, type Page, type WorkerRequest, type WorkerResponse } from './comparison.ts'
 import { prepareWorkerComparison } from './worker-comparison.ts'
-
+import { locateMatch } from './search.ts'
 import { parseInput, type Mode, type Parsed } from './parser.ts'
 
 let generation: number
@@ -40,11 +40,21 @@ self.addEventListener('message', (event: MessageEvent<WorkerRequest>) => {
   } else if (message.kind === 'search') {
     if (!search) {
       search = result.searchIndex()
-      send({ kind: 'search-index', generation, starts: search.starts }, [search.starts.buffer])
+      send({ kind: 'search-index', generation, starts: search.starts })
     }
     if (message.query) {
       const offsets = search.find(message.query, message.matchCase)
-      send({ kind: 'matches', generation, id: message.id, offsets }, [offsets.buffer])
+      // Send the first viewport with the result to avoid painting an empty
+      // pane and waiting for a second round trip on distant matches.
+      const pages: Page[] = []
+      if (offsets.length) {
+        const { row } = locateMatch(search.starts, offsets[0])
+        const first = Math.floor(Math.max(0, row - 24) / pageSize) * pageSize
+        for (let start = first; start < result.rows && start <= row + 24; start += pageSize) {
+          if (!message.cached.includes(start)) pages.push(result.page('rows', start))
+        }
+      }
+      send({ kind: 'matches', generation, id: message.id, offsets, pages }, [offsets.buffer])
     }
   } else {
     send({ kind: 'copy', generation, id: message.id, text: result.copy(message.includeValues, message.mask) })

@@ -90,11 +90,11 @@ export type ListName = 'rows' | 'changes'
 export type Page = { list: ListName; start: number; items: Comparison['rows'] | Comparison['changes'] }
 export type WorkerRequest = { kind: 'compare'; generation: number; request: CompareRequest } |
   { kind: 'page'; generation: number; list: ListName; start: number } |
-  { kind: 'search'; generation: number; id: number; query: string; matchCase: boolean } |
+  { kind: 'search'; generation: number; id: number; query: string; matchCase: boolean; cached: number[] } |
   { kind: 'copy'; generation: number; id: number; includeValues: boolean; mask: boolean }
 export type WorkerResponse = { kind: 'ready'; generation: number; metadata: Omit<Comparison, ListName>; rows: number; changes: number; initial: Page[] } |
   { kind: 'search-index'; generation: number; starts: Uint32Array } |
-  { kind: 'matches'; generation: number; id: number; offsets: Uint32Array } |
+  { kind: 'matches'; generation: number; id: number; offsets: Uint32Array<ArrayBuffer>; pages: Page[] } |
   { kind: 'page'; generation: number; page: Page } | { kind: 'copy'; generation: number; id: number; text: string }
 
 export function copyText(changes: Iterable<Comparison['changes'][number]>, stats: Comparison['stats'], includeValues: boolean, mask: boolean) {
