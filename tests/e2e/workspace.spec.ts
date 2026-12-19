@@ -130,7 +130,8 @@ test('compares payloads locally through the workspace', async ({ page, context }
   await before.fill('header\ncontent\nfooter')
   await after.fill('header\nupdated\nfooter')
   await expect(page.getByRole('heading', { name: 'Changed lines' })).toBeVisible()
-  await expect(page.locator('.path-item')).toContainText('Line 2')
+  await expect(page.locator('.path-address')).toHaveText(['Line 2'])
+  await expect(page.locator('.path-detail')).toHaveText(['content → updated'])
   await page.getByRole('radio', { name: 'JSON', exact: true }).check()
   const payload = Object.fromEntries(Array.from({ length: 500 }, (_, index) => [
     'field' + String(index).padStart(3, '0'), index,
